@@ -175,7 +175,6 @@ static void RemoteBackend_ResetRxStream(void)
 /* Parse in reception time, then expire in wall time before publishing. */
 static void RemoteBackend_ServiceFlySky(const RemoteRxMsg_t *message)
 {
-    FlySkyIbusSnapshot_t snapshot;
     uint32_t now_ms = RemoteBackend_Now();
     if (FlySkyIbusServo_ExpireStream(&g_flysky_ibus, now_ms))
         RemoteBackend_Count(&g_rx_diagnostics.stream_resets);
@@ -188,10 +187,15 @@ static void RemoteBackend_ServiceFlySky(const RemoteRxMsg_t *message)
     FlySkyIbusServo_Advance(&g_flysky_ibus, RemoteBackend_Now());
     g_rx_diagnostics.crc_errors = g_flysky_ibus.crc_errors;
     g_rx_diagnostics.invalid_channel_frames = g_flysky_ibus.invalid_channel_frames;
-    if (FlySkyIbusServo_ReadSnapshot(&g_flysky_ibus, &snapshot))
+    const FlySkyIbusSnapshot_t *current = &g_flysky_ibus.snapshot;
+    const FlySkyIbusSnapshot_t *published = &g_flysky_publication.snapshot;
+    if (g_flysky_ibus.snapshot_available &&
+        (!g_flysky_publication.available ||
+         current->frame_sequence != published->frame_sequence ||
+         current->timeout_sequence != published->timeout_sequence))
     {
         uint32_t mask = RemoteBackend_EnterSnapshotCritical();
-        g_flysky_publication.snapshot = snapshot;
+        g_flysky_publication.snapshot = *current;
         g_flysky_publication.available = true;
         RemoteBackend_ExitSnapshotCritical(mask);
     }
@@ -711,9 +715,17 @@ void RemoteBackend_Start(void)
 #if REMOTE_BACKEND_A28_E34
     A28_Set_FullDuplex_Mode();
     RF_Module_Set_Trans_Mode();
-    HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_dma_buffer, RX_BUF_SIZE);
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_dma_buffer, RX_BUF_SIZE) == HAL_OK &&
+        huart3.hdmarx != NULL)
+    {
+        __HAL_DMA_DISABLE_IT(huart3.hdmarx, DMA_IT_HT);
+    }
 #elif REMOTE_BACKEND_FLYSKY_IBUS
-    HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_dma_buffer, RX_BUF_SIZE);
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_dma_buffer, RX_BUF_SIZE) == HAL_OK &&
+        huart1.hdmarx != NULL)
+    {
+        __HAL_DMA_DISABLE_IT(huart1.hdmarx, DMA_IT_HT);
+    }
 #endif
 #endif
 }
@@ -807,7 +819,11 @@ void RemoteBackend_Process(void)
         __HAL_UART_CLEAR_NEFLAG(&huart3);
         __HAL_UART_CLEAR_FEFLAG(&huart3);
         (void)huart3.Instance->DR;
-        HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_dma_buffer, RX_BUF_SIZE);
+        if (HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_dma_buffer, RX_BUF_SIZE) == HAL_OK &&
+            huart3.hdmarx != NULL)
+        {
+            __HAL_DMA_DISABLE_IT(huart3.hdmarx, DMA_IT_HT);
+        }
 #endif
     }
 #else
@@ -854,10 +870,18 @@ void RemoteBackend_OnUartError(uintptr_t uart_instance)
 #if !defined(REMOTE_BACKEND_HOST)
 #if REMOTE_BACKEND_A28_E34
     g_rx_diagnostics.last_uart_error = huart3.ErrorCode;
-    HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_dma_buffer, RX_BUF_SIZE);
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart3, rx_dma_buffer, RX_BUF_SIZE) == HAL_OK &&
+        huart3.hdmarx != NULL)
+    {
+        __HAL_DMA_DISABLE_IT(huart3.hdmarx, DMA_IT_HT);
+    }
 #else
     g_rx_diagnostics.last_uart_error = huart1.ErrorCode;
-    HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_dma_buffer, RX_BUF_SIZE);
+    if (HAL_UARTEx_ReceiveToIdle_DMA(&huart1, rx_dma_buffer, RX_BUF_SIZE) == HAL_OK &&
+        huart1.hdmarx != NULL)
+    {
+        __HAL_DMA_DISABLE_IT(huart1.hdmarx, DMA_IT_HT);
+    }
 #endif
 #endif
 }

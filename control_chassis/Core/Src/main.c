@@ -132,7 +132,9 @@ volatile uint8_t TEST_OK = 0;
 
 Heartbeat_Handle_t g_hb_mower; // 瀹氫箟蹇冭烦瀹炰緥
 
+#if REMOTE_BACKEND_A28_E34
 extern osSemaphoreId_t Sem_TxCompleteWirelessHandle;
+#endif
 extern osSemaphoreId_t Sem_RS485_RxHandle; // 寮曠敤 CubeMX 鍒涘缓鐨勪俊鍙烽噺
 
 void RS485_TxCpltCallback(UART_HandleTypeDef *huart);
@@ -369,8 +371,18 @@ void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
 {
   if (RemoteBackend_UsesUart((uintptr_t)huart->Instance))
   {
+    /* RX_BUF_SIZE (64) is twice one 32-byte i-BUS frame. Ignore Half-Transfer
+     * events so a 32-byte frame is only delivered once on IDLE (or TC). */
+    if (HAL_UARTEx_GetRxEventType(huart) == HAL_UART_RXEVENT_HT)
+    {
+      return;
+    }
     RemoteBackend_OnUartRx((uintptr_t)huart->Instance, rx_dma_buffer, Size);
-    HAL_UARTEx_ReceiveToIdle_DMA(huart, rx_dma_buffer, RX_BUF_SIZE);
+    if (HAL_UARTEx_ReceiveToIdle_DMA(huart, rx_dma_buffer, RX_BUF_SIZE) == HAL_OK &&
+        huart->hdmarx != NULL)
+    {
+      __HAL_DMA_DISABLE_IT(huart->hdmarx, DMA_IT_HT);
+    }
   }
   else if (huart->Instance == UART4)
   {
@@ -389,14 +401,17 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
 
 void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
 {
+#if REMOTE_BACKEND_A28_E34
   if (huart->Instance == USART3)
   {
     if (Sem_TxCompleteWirelessHandle != NULL)
     {
       osSemaphoreRelease(Sem_TxCompleteWirelessHandle);
     }
+    return;
   }
-  else if (huart->Instance == UART4)
+#endif
+  if (huart->Instance == UART4)
   {
     RS485_TxCpltCallback(huart);
   }

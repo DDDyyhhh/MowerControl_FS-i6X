@@ -602,11 +602,41 @@ static void TestJoystickOutputMapping(void)
     channels[1] = 2000U;
     SendIbusFrameAt(660U, channels);
     assert(ReadCommand().throttle == 4095U);
+    /* Release hysteresis holds within 25 us of endpoint to reject 1-us jitter. */
     channels[1] = 1999U;
     SendIbusFrameAt(670U, channels);
+    assert(ReadCommand().throttle == 4095U);
+    channels[1] = 1975U;
+    SendIbusFrameAt(680U, channels);
+    assert(ReadCommand().throttle == 4095U);
+    channels[1] = 1974U;
+    SendIbusFrameAt(690U, channels);
+    assert(ReadCommand().throttle == 2048U);
+    /* Once released to neutral, interior values cannot re-engage motion. */
+    channels[1] = 1975U;
+    SendIbusFrameAt(700U, channels);
+    assert(ReadCommand().throttle == 2048U);
+    channels[1] = 1999U;
+    SendIbusFrameAt(710U, channels);
     assert(ReadCommand().throttle == 2048U);
     channels[1] = 1001U;
-    SendIbusFrameAt(680U, channels);
+    SendIbusFrameAt(720U, channels);
+    assert(ReadCommand().throttle == 2048U);
+    /* Reverse endpoint hysteresis behaves symmetrically. */
+    channels[1] = 1000U;
+    SendIbusFrameAt(730U, channels);
+    assert(ReadCommand().throttle == 0U);
+    channels[1] = 1001U;
+    SendIbusFrameAt(740U, channels);
+    assert(ReadCommand().throttle == 0U);
+    channels[1] = 1025U;
+    SendIbusFrameAt(750U, channels);
+    assert(ReadCommand().throttle == 0U);
+    channels[1] = 1026U;
+    SendIbusFrameAt(760U, channels);
+    assert(ReadCommand().throttle == 2048U);
+    channels[1] = 1001U;
+    SendIbusFrameAt(770U, channels);
     assert(ReadCommand().throttle == 2048U);
 }
 

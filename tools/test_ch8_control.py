@@ -122,8 +122,27 @@ static void run(void) {
  assert(host_vx==0.5f && host_omega==0.2f && height_target==4 && bag_target==1);
  assert(blade_output==BladeMotor_CommandFromGear(3));
 }
+static void check_api_gap(uint32_t gap_ms) {
+ reset();run();
+ /* Last CAN frame halfway between Motion ticks. Keep i-BUS alive throughout. */
+ now_ms+=5;host(2);tick(5);
+ for(unsigned n=0;n<49;++n)tick(10);
+ assert(SafetyOwnershipGate_IsOwnerPermitted(EXECUTION_OWNER_API)); /* age 495 ms */
+ now_ms+=gap_ms-495U;host(2);
+ if(gap_ms==504U)host(2); /* A second queued frame must not hide the gap. */
+ tick(505U-gap_ms);
+ if(gap_ms==499U) {
+   assert(SafetyOwnershipGate_IsOwnerPermitted(EXECUTION_OWNER_API) && host_vx==0.5f);
+   return;
+ }
+ assert(!remote.run_permitted && g_app.lock && api_lockout);
+ stopped();
+ host(1);tick(10);host(2);tick(10);host(2);tick(10);stopped();
+ assert(!SafetyOwnershipGate_IsOwnerPermitted(EXECUTION_OWNER_API));
+}
 int main(void) {
  assert(API_TIMEOUT_MS==CONTROL_API_TIMEOUT_MS);
+ check_api_gap(499U);check_api_gap(500U);check_api_gap(504U);
  reset();host(1);tick(10);host(2);tick(10);assert(Ctrl_Mode==0);stopped();
  run();remote.channels[1]=1551;tick(10);stopped();assert(Ctrl_Mode==0 && api_lockout && remote.run_permitted);
  host(1);tick(10);host(2);tick(10);stopped();assert(Ctrl_Mode==0);

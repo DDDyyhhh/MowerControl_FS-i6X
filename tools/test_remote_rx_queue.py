@@ -36,17 +36,24 @@ PREFIX=r'''
 #undef RemoteBackend_OnUartError
 #undef REMOTE_BACKEND_HOST
 #define osOK 0
+#define HAL_OK 0
 #define RX_BUF_SIZE 64
+#define HAL_UART_RXEVENT_TC 0U
+#define HAL_UART_RXEVENT_HT 1U
+#define HAL_UART_RXEVENT_IDLE 2U
+#define DMA_IT_HT 1U
 #define USART1 ((void *)1)
 #define USART3 ((void *)3)
 #define UART4 ((void *)4)
 #define USART6 ((void *)6)
 typedef struct {volatile unsigned DR;} UartRegisters;
-typedef struct {UartRegisters *Instance;uint32_t ErrorCode;} UART_HandleTypeDef;
-static UART_HandleTypeDef huart1={(void *)1,0U},huart3={(void *)3,0U};
+typedef struct {unsigned disabled_it;} DMA_HandleTypeDef;
+typedef struct {UartRegisters *Instance;uint32_t ErrorCode;DMA_HandleTypeDef *hdmarx;uint32_t RxEventType;} UART_HandleTypeDef;
+static DMA_HandleTypeDef hdma_uart1_rx, hdma_uart3_rx;
+static UART_HandleTypeDef huart1={(void *)1,0U,&hdma_uart1_rx,HAL_UART_RXEVENT_IDLE},huart3={(void *)3,0U,&hdma_uart3_rx,HAL_UART_RXEVENT_IDLE};
 static uint8_t rx_dma_buffer[64];
 static uint32_t clock_ms;
-static unsigned protocol_calls, pairing_calls;
+static unsigned protocol_calls, pairing_calls, dma_rearm_calls;
 static uint32_t protocol_last_ms;
 static void *Queue_RxDataHandle=(void *)1;
 typedef struct {uint8_t data[64];uint16_t len;} UartRxMsg_t;
@@ -71,7 +78,9 @@ static int osMessageQueueGet(void *queue,void *message,void *priority,unsigned t
  memcpy(message,&messages[qread++%16],sizeof(TestMessage));--qcount;return osOK;
 }
 static inline uint32_t HAL_GetTick(void){return clock_ms;}
-static inline int HAL_UARTEx_ReceiveToIdle_DMA(UART_HandleTypeDef*h,uint8_t*b,uint16_t n){(void)h;(void)b;assert(n==64);return 0;}
+static inline uint32_t HAL_UARTEx_GetRxEventType(UART_HandleTypeDef *h){return h->RxEventType;}
+static inline int HAL_UARTEx_ReceiveToIdle_DMA(UART_HandleTypeDef*h,uint8_t*b,uint16_t n){(void)h;(void)b;assert(n==64);++dma_rearm_calls;return HAL_OK;}
+#define __HAL_DMA_DISABLE_IT(hdma, it) ((hdma)->disabled_it |= (it))
 static inline void HAL_UART_AbortReceive(UART_HandleTypeDef*h){(void)h;}
 static inline void HAL_UART_DMAStop(UART_HandleTypeDef*h){(void)h;}
 #define __HAL_UART_CLEAR_OREFLAG(h) ((void)(h))

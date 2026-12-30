@@ -34,7 +34,6 @@ static coord_t mowerZhTextWidth(const char *text)
 // Chinese bitmaps share 12px rows with the native 5x7 ASCII font.
 static coord_t mowerZhText(coord_t x, coord_t y, const char *text, bool inverse=false)
 {
-  const LcdFlags pixel = inverse ? ERASE : FORCE;
   if (inverse) lcdDrawSolidFilledRect(x, y, mowerZhTextWidth(text), MOWER_ZH_HEIGHT, FORCE);
   while (*text) {
     const uint16_t code = mowerZhNext(text);
@@ -51,10 +50,16 @@ static coord_t mowerZhText(coord_t x, coord_t y, const char *text, bool inverse=
       if (mowerZhGlyphs[mid].code < code) lo=mid+1;
       else hi=mid;
     }
-    unsigned bit = lo * MOWER_ZH_CJK_BITS;
-    for (unsigned row=0; row<MOWER_ZH_CJK_BITMAP_HEIGHT; ++row)
-      for (unsigned col=0; col<MOWER_ZH_CJK_WIDTH; ++col, ++bit)
-        if (mowerZhBits[bit/8] & (1U << (bit%8))) lcdDrawPoint(x+col, y+row, pixel);
+    if (lo < sizeof(mowerZhGlyphs)/sizeof(mowerZhGlyphs[0]) && mowerZhGlyphs[lo].code == code) {
+      unsigned bit = lo * MOWER_ZH_CJK_BITS;
+      for (unsigned col = 0; col < MOWER_ZH_CJK_WIDTH; ++col) {
+        const uint8_t *p = &mowerZhBits[bit / 8];
+        uint32_t bits = p[0] | (p[1] << 8) | (p[2] << 16);
+        uint32_t mask = (bits >> (bit % 8)) & ((1U << MOWER_ZH_CJK_BITMAP_HEIGHT) - 1U);
+        lcdDrawColumn(x + col, y, mask, inverse ? 0 : mask);
+        bit += MOWER_ZH_CJK_BITMAP_HEIGHT;
+      }
+    }
     x += MOWER_ZH_CJK_WIDTH;
   }
   return x;

@@ -2,7 +2,9 @@
 static uint16_t selected_ch4=1500U, selected_ch5=2000U, selected_ch8=1500U;
 static uint32_t Clock(void *context){(void)context;return clock_ms;}
 static void Reset(void){
- protocol_last_ms=0;clock_ms=0;qread=qwrite=qcount=protocol_calls=pairing_calls=0;selected_ch4=1500;selected_ch5=2000;selected_ch8=1500;
+ protocol_last_ms=0;clock_ms=0;qread=qwrite=qcount=protocol_calls=pairing_calls=dma_rearm_calls=0;selected_ch4=1500;selected_ch5=2000;selected_ch8=1500;
+ huart1.RxEventType=HAL_UART_RXEVENT_IDLE;huart3.RxEventType=HAL_UART_RXEVENT_IDLE;
+ hdma_uart1_rx.disabled_it=0U;hdma_uart3_rx.disabled_it=0U;
  RemoteBackend_Init((RemoteBackendClock_t){Clock,NULL});SafetyOwnershipGate_Reset();
 }
 static unsigned Frame(uint8_t *bytes,uint16_t pulse){
@@ -115,6 +117,23 @@ static void TestFragmentsAndGaps(void){
  Reset();RemoteRxMsg_t m={0};m.len=(uint16_t)Frame(m.data,1500);m.sequence=1;m.received_at_ms=0;
  RemoteBackend_ProcessRxMessage(&m);RemoteBackend_ProcessRxMessage(&m);assert(Read().frame_sequence==1);
 }
+static void TestNestedHeadersKeepArrivalTime(void){
+ uint8_t frame[32], corrupt[32]={0x20,0x40,0x20,0x55};
+ for(unsigned split=1;split<29;split++){
+  Reset();Frame(frame,1510);
+  ReceiveBytes(1,corrupt,32-split);RemoteBackend_Process();
+  ReceiveBytes(10,frame,split);RemoteBackend_Process();
+  assert(!Read().link_fresh && Diagnostics().crc_errors==1);
+  ReceiveBytes(20,frame+split,32-split);clock_ms=9+Limit();RemoteBackend_Process();
+  RemoteCommand_t c=Read();
+  assert(c.frame_sequence==1 && c.channels[0]==1510 && c.last_valid_ms==20);
+  assert(protocol_calls==1 && !Diagnostics().stream_resets);
+ }
+ Reset();ReceiveBytes(1,corrupt,27);RemoteBackend_Process();
+ ReceiveBytes(10,frame,12);RemoteBackend_Process();
+ ReceiveBytes(20,frame+12,20);clock_ms=10+Limit();RemoteBackend_Process();
+ assert(!Read().link_fresh && !protocol_calls && Diagnostics().stream_resets==1);
+}
 static void TestOverflowIsBoundedAndBreaksFragments(void){
  Reset();uint8_t bytes[64],noise=0x55;unsigned n=Frame(bytes,1500);
  for(unsigned i=0;i<15;i++)ReceiveBytes(i+1,&noise,1);
@@ -184,12 +203,27 @@ static void TestUartErrorMetadata(void){
  RemoteBackend_OnUartError((uintptr_t)uart->Instance);
  assert(Diagnostics().uart_errors==UINT32_MAX);
 }
+static void TestHalfTransferIgnoredAndDisablesHt(void){
+ Reset();
+ UART_HandleTypeDef *uart=REMOTE_BACKEND_FLYSKY_IBUS?&huart1:&huart3;
+ uint8_t bytes[64];unsigned n=Frame(bytes,1500);
+ memcpy(rx_dma_buffer,bytes,n);
+ uart->RxEventType=HAL_UART_RXEVENT_HT;
+ HAL_UARTEx_RxEventCallback(uart,(uint16_t)n);
+ assert(qcount==0U && dma_rearm_calls==0U);
+ uart->RxEventType=HAL_UART_RXEVENT_IDLE;
+ HAL_UARTEx_RxEventCallback(uart,(uint16_t)n);
+ assert(qcount==1U && dma_rearm_calls==1U && (uart->hdmarx->disabled_it & DMA_IT_HT));
+ RemoteBackend_Process();
+ assert(Read().frame_sequence==1U);
+}
 int main(void){
+ TestHalfTransferIgnoredAndDisablesHt();
  TestUartErrorMetadata();
  TestExpiredQueueDoesNotRefresh();TestAgeBoundariesAndZero();TestWrapAndSequenceWrap();
  TestOldQueueAndMixedQueue();TestInvalidMessages();TestDmaBufferReuse();
 #if REMOTE_BACKEND_FLYSKY_IBUS
- TestCh8ExcursionsSurviveSnapshots();TestFragmentsAndGaps();TestOverflowIsBoundedAndBreaksFragments();
+ TestCh8ExcursionsSurviveSnapshots();TestFragmentsAndGaps();TestNestedHeadersKeepArrivalTime();TestOverflowIsBoundedAndBreaksFragments();
  TestStabilityUsesReceptionTime();TestArmedBacklogStopsAndNeedsNewUnlock();
 #else
  TestLegacyButtonsCannotRefreshAndExpiredConfigIsIgnored();

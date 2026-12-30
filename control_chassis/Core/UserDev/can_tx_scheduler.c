@@ -21,6 +21,7 @@ extern osMessageQueueId_t Queue_CanTxHandle;
 
 static CAN_TxMsg_t g_latest_control[5];
 static volatile uint8_t g_latest_control_pending[5] = {0};
+static uint8_t g_control_cursor = 1U;
 static CAN_TxMsg_t g_latest_telemetry;
 static volatile uint8_t g_latest_telemetry_pending = 0U;
 
@@ -63,6 +64,7 @@ void CAN_TxScheduler_Init(void)
     memset((void *)g_latest_control_pending, 0, sizeof(g_latest_control_pending));
     memset(&g_latest_telemetry, 0, sizeof(g_latest_telemetry));
     g_latest_telemetry_pending = 0U;
+    g_control_cursor = 1U;
     g_speed_query_cursor = 1U;
     memset(&g_blade, 0, sizeof(g_blade));
     memset(g_mailboxes, 0, sizeof(g_mailboxes));
@@ -92,8 +94,7 @@ static void CAN_Build_Message(CAN_TxMsg_t *msg, uint32_t id, uint8_t ide,
     memset(msg, 0, sizeof(*msg));
     msg->queued_at_ms = HAL_GetTick();
     msg->ide = ide;
-    msg->stdId = (ide == CAN_ID_EXT) ? 0U : (id & 0x7FFU);
-    msg->extId = (ide == CAN_ID_EXT) ? (id & 0x1FFFFFFFU) : 0U;
+    msg->id = id & ((ide == CAN_ID_EXT) ? 0x1FFFFFFFU : 0x7FFU);
     msg->rtr = is_remote;
     msg->dlc = (len > 8U) ? 8U : len;
 
@@ -141,10 +142,30 @@ uint8_t CAN_TryGet_SpeedQuery(CAN_TxMsg_t *msg)
     return 0U;
 }
 
-void CAN_Retry_TxMessage(const CAN_TxMsg_t *msg, uint8_t category)
+static bool CAN_IsWheelStopControl(const CAN_TxMsg_t *msg)
 {
-    uint8_t node = (uint8_t)msg->stdId;
-    taskENTER_CRITICAL();
+    return msg != NULL && msg->ide == CAN_ID_STD && msg->rtr == 0U &&
+           msg->id >= 1U && msg->id < 5U && msg->dlc == 5U &&
+           msg->data[0] == OID_CMD_SPEED &&
+           (msg->data[1] | msg->data[2] | msg->data[3] | msg->data[4]) == 0U;
+}
+
+static bool CAN_WheelNodeActive(uint8_t node)
+{
+    uint8_t mailbox;
+    for (mailbox = 0U; mailbox < 2U; ++mailbox) {
+        if (g_mailboxes[mailbox].active && g_mailboxes[mailbox].category == 1U &&
+            g_mailboxes[mailbox].msg.ide == CAN_ID_STD &&
+            g_mailboxes[mailbox].msg.id == node) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void CAN_Retry_TxMessage_Locked(const CAN_TxMsg_t *msg, uint8_t category)
+{
+    uint8_t node = (msg->ide == CAN_ID_EXT) ? 0U : (uint8_t)msg->id;
     if (node > 0U && node < 5U && category == 1U && !g_latest_control_pending[node]) {
         /* Never overwrite a newer stop/command produced during a failed send. */
         g_latest_control[node] = *msg;
@@ -154,6 +175,12 @@ void CAN_Retry_TxMessage(const CAN_TxMsg_t *msg, uint8_t category)
         g_speed_queries[node] = *msg;
         g_speed_query_pending[node] = 1U;
     }
+}
+
+void CAN_Retry_TxMessage(const CAN_TxMsg_t *msg, uint8_t category)
+{
+    taskENTER_CRITICAL();
+    CAN_Retry_TxMessage_Locked(msg, category);
     taskEXIT_CRITICAL();
 }
 
@@ -210,7 +237,7 @@ uint8_t CAN_Enqueue_Control_Message(uint32_t id, uint8_t *data, uint8_t len, uin
 
 uint8_t CAN_TryGet_Control_Message(CAN_TxMsg_t *msg)
 {
-    uint8_t node_id;
+    unsigned i;
 
     if (msg == NULL)
     {
@@ -218,9 +245,11 @@ uint8_t CAN_TryGet_Control_Message(CAN_TxMsg_t *msg)
     }
 
     taskENTER_CRITICAL();
-    for (node_id = 1U; node_id < 5U; node_id++)
+    for (i = 0U; i < 4U; i++)
     {
-        if (g_latest_control_pending[node_id] != 0U)
+        uint8_t node_id = g_control_cursor;
+        g_control_cursor = (node_id == 4U) ? 1U : (uint8_t)(node_id + 1U);
+        if (g_latest_control_pending[node_id] != 0U && !CAN_WheelNodeActive(node_id))
         {
             *msg = g_latest_control[node_id];
             g_latest_control_pending[node_id] = 0U;
@@ -333,6 +362,12 @@ static void CAN_SettleMailbox(uint8_t mailbox)
                     g_blade.retry_since_ms = now;
                 }
             }
+        } else if (result != CAN_TX_SUCCESS) {
+            /* Retry wheel commands and fresh speed queries on bus loss/error;
+             * also retain a wheel stop if an attempt timeout aborted it. */
+            if (result != CAN_TX_ABORTED || (owner->category == 1U && owner->stop)) {
+                CAN_Retry_TxMessage_Locked(&owner->msg, owner->category);
+            }
         }
         owner->active = false;
     }
@@ -368,17 +403,28 @@ static void CAN_ServiceBladeAbort(void)
     taskEXIT_CRITICAL();
 }
 
-/* Without this a frame queued before bus-off could go out after the rejoin. */
+/* Without this a frame queued before bus-off could go out after the rejoin.
+ * Also cancel an in-flight non-zero wheel command immediately once a stop is pending. */
 static void CAN_ServiceGeneralAbort(void)
 {
     uint8_t mailbox;
     taskENTER_CRITICAL();
     for (mailbox = 0U; mailbox < 2U; ++mailbox) {
         CAN_MailboxOwner_t *owner = &g_mailboxes[mailbox];
-        if (owner->active && !owner->abort_requested &&
-            (uint32_t)(HAL_GetTick() - owner->submitted_at_ms) > CAN_GENERAL_TX_ATTEMPT_TIMEOUT_MS) {
-            CAN_TxPort_Abort(mailbox);
-            owner->abort_requested = true;
+        if (owner->active && !owner->abort_requested) {
+            bool superseded_by_stop = false;
+            if (owner->category == 1U && !owner->stop &&
+                owner->msg.ide == CAN_ID_STD &&
+                owner->msg.id >= 1U && owner->msg.id < 5U &&
+                g_latest_control_pending[owner->msg.id] != 0U &&
+                CAN_IsWheelStopControl(&g_latest_control[owner->msg.id])) {
+                superseded_by_stop = true;
+            }
+            if (superseded_by_stop ||
+                (uint32_t)(HAL_GetTick() - owner->submitted_at_ms) > CAN_GENERAL_TX_ATTEMPT_TIMEOUT_MS) {
+                CAN_TxPort_Abort(mailbox);
+                owner->abort_requested = true;
+            }
         }
     }
     taskEXIT_CRITICAL();
@@ -454,6 +500,7 @@ bool CAN_TxScheduler_Process(void)
         g_mailboxes[mailbox].generation = ++g_generation;
         g_mailboxes[mailbox].submitted_at_ms = HAL_GetTick();
         g_mailboxes[mailbox].category = category;
+        g_mailboxes[mailbox].stop = (category == 1U) && CAN_IsWheelStopControl(&msg);
         g_mailboxes[mailbox].abort_requested = false;
         g_mailboxes[mailbox].active = true;
         taskEXIT_CRITICAL();
@@ -462,12 +509,12 @@ bool CAN_TxScheduler_Process(void)
         CAN_Retry_TxMessage(&msg, category);
     }
 #if MOTOR_DRIVER_USED == DRIVER_TYPE_OID
-    if (category == 2U && msg.stdId > 0U && msg.stdId < OID_MAX_NODES) {
-        if (submitted) ++g_oid_drives[msg.stdId].speed_mailbox_ok;
-        else ++g_oid_drives[msg.stdId].speed_mailbox_fail;
+    if (category == 2U && msg.ide != CAN_ID_EXT && msg.id > 0U && msg.id < OID_MAX_NODES) {
+        if (submitted) ++g_oid_drives[msg.id].speed_mailbox_ok;
+        else ++g_oid_drives[msg.id].speed_mailbox_fail;
 #if SENS_IBUS_HIL_DIAG_USART1_TX_ENABLED
-        if (submitted) ++g_oid_hil_diag[msg.stdId].mailbox_ok;
-        else ++g_oid_hil_diag[msg.stdId].mailbox_fail;
+        if (submitted) ++g_oid_hil_diag[msg.id].mailbox_ok;
+        else ++g_oid_hil_diag[msg.id].mailbox_fail;
 #endif
     }
 #endif

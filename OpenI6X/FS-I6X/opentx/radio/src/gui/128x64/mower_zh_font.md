@@ -1,28 +1,23 @@
 # Mower UI Subset 11
 
-固定字符子集，用于 FS-i6X 的中文主界面、维护入口、调试信息和割刀确认弹窗。
-字体数据存放在 Flash；正常构建无需下载或生成字库。
+FS-i6X 的中文主界面、维护入口、调试信息和确认弹窗共用这套字库。固件直接编译 `mower_zh_font.h`，构建时无需下载原字体。
 
-- 原字体：Noto Sans Mono CJK SC Regular，来源为 [Noto CJK 官方仓库](https://github.com/notofonts/noto-cjk/tree/main/Sans/Mono)。
-- 当前源文件：`NotoSansMonoCJKsc-Regular.otf`，face index 0（Noto Sans Mono CJK SC Regular），来自上游 `Sans/Mono`。
-- 当前源文件 SHA256：`ec04cc376b34887cedbdf84074e2e226ed2761eeabdcb9173fc1dd7bfd153ef7`。
-- 旧TTC源为 `NotoSansCJK-Regular.ttc` face 7，SHA256 `b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a`；本次已有字形位图保持一致。
-- 许可证：SIL Open Font License 1.1，完整文本见同目录 `mower_zh_font.LICENSE`。
-- 派生名称：Mower UI Subset 11；中文宽 11、ASCII 宽 6，字形字号 11px、字模行高 12px，1-bit 行优先位图。
-- 生成参数：Pillow FreeType 11px、中文基线 y=10、ASCII 基线 y=9、灰度阈值 80。中文保留顶端笔画，ASCII 为 `g/j/p/q/y/|` 等保留下部空间。
-- 当前含179个字符（34个界面所需ASCII、145个中文），位图共2500字节；ASCII每字72bit、中文每字121bit，跨字形连续存储。中文末行原为空白，仅省略存储，绘制行高仍为12px；原有可见字形和排版不变。
-- v39障碍提醒新增“前、方、碍、倒”，首页“避障”标签增加“避”。去掉每个中文字形原有的7个填充bit，已有174个字形逐像素保持一致；完整字形边界和生成一致性检查通过。
-- ASCII取自中文界面的生产字面量，另保留十进制/十六进制数字及数字标点；原生英文实验页使用系统字库。本次新增模式字符之前已有的170个字形逐字节保持一致，界面回放由 `tools/test_blade_ok_ui.py` 验证。
-- 生成时在更大的画布上再次栅格化，检查阈值后的完整边界与像素数，任何裁切或缺字都会失败；绘制器与宽度计算共用生成的字模尺寸常量。
+## 字形和存储
 
-界面增加中文字符后，使用带 Pillow 的 Python 运行：
+中文使用 [Noto Sans Mono CJK SC Regular](https://github.com/notofonts/noto-cjk/tree/main/Sans/Mono)，源文件为 `NotoSansMonoCJKsc-Regular.otf`，face index 为 0。文件 SHA256 为 `ec04cc376b34887cedbdf84074e2e226ed2761eeabdcb9173fc1dd7bfd153ef7`。许可证为 SIL Open Font License 1.1，全文见 [mower_zh_font.LICENSE](mower_zh_font.LICENSE)。
+
+生成器以 11 px 字号、基线 y=10 和灰度阈值 80 栅格化 146 个中文字符。每字宽 11 像素、高 11 像素，界面行高仍为 12 像素。ASCII 沿用 LCD 原生字体，字符间距为 6 像素。
+
+字模按列连续存放。每列 11 位，低位对应顶部像素。146 个字形共占 17,666 位，向上取整为 2,209 字节。末尾再补一个零字节，供绘制器从任意位偏移读取连续三个字节。位图共 2,210 字节，另有按编码排序的字形索引。
+
+## 更新字库
+
+在仓库根目录，用安装了 Pillow 的 Python 运行以下命令。将字体路径替换为本机的源文件路径。
 
 ```bash
-python3 tools/generate_mower_zh_font.py \
-  NotoSansMonoCJKsc-Regular.otf
-# 验证生成结果和完整字形，不改写文件：
-python3 tools/generate_mower_zh_font.py \
-  NotoSansMonoCJKsc-Regular.otf --check
+python3 tools/generate_mower_zh_font.py NotoSansMonoCJKsc-Regular.otf
+python3 tools/generate_mower_zh_font.py NotoSansMonoCJKsc-Regular.otf --check
+python3 tools/test_blade_ok_ui.py
 ```
 
-生成器只更新 `mower_zh_font.h`；正常固件编译不依赖系统字体或 Pillow。使用单独 OTF 时可省略 `--font-index`，须记录对应源文件哈希。发布包记录源文件及 face；完整上游字体无需随固件分发。
+第一条命令根据 `mower_user_ui.h` 中的中文字符串更新头文件。第二条检查缺字、裁切和生成结果。第三条回放界面并检查文字与像素边界。

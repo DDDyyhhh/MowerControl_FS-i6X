@@ -34,13 +34,12 @@ typedef struct
 
 typedef struct
 {
-    uint32_t stdId;
-    uint32_t extId;
+    uint32_t id;
+    uint32_t rx_tick;
+    uint8_t data[8];
     uint8_t dlc;
     uint8_t rtr;
     uint8_t ide;
-    uint8_t data[8];
-    uint32_t rx_tick;
 } CAN_RxMsg_t;
 
 extern volatile uint32_t g_can_rx_queue_full;

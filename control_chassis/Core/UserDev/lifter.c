@@ -547,7 +547,7 @@ void Lifter_Task_Update(void)
         g_state = LIFTER_STATE_IDLE;
         g_target_pos_ms = g_current_pos_ms;
         g_height_stop_pending = false;
-        g_flash_save_pending = 0U;
+        /* Keep the settled height pending. Motor_Up/Down cancel it on new travel. */
         if (g_app.g_system_report_state == REPORT_BLADE_INITIALIZING)
             g_app.g_system_report_state = REPORT_NONE;
     }

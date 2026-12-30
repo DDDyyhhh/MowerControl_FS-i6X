@@ -8,6 +8,9 @@ bool HostControl_Publish(HostControlSnapshot_t *s, const uint8_t *p,
 {
     if (!s || !p || length != 8U || p[0] > CONTROL_MODE_API_RUN) return false;
     if (++s->sequence == 0U) ++s->sequence;
+    /* A recovery frame can replace an expired frame between two Motion ticks. */
+    if (s->valid && (uint32_t)(received_at_ms - s->received_at_ms) >= CONTROL_API_TIMEOUT_MS)
+        s->timeout_sequence = s->sequence;
     s->received_at_ms = received_at_ms;
     s->mode = p[0]; s->vx = (int8_t)p[1]; s->omega = (int8_t)p[3];
     s->blade = p[4] > 3U ? 3U : p[4];
@@ -109,7 +112,7 @@ void ControlSource_Advance(ControlSource_t *s, const ControlSourceInput_t *i,
         } else if (!i->authorized) {
             /* A selector/host handshake never grants safety authorization. */
         } else if (s->mode == CONTROL_MODE_API_RUN) {
-            if (!host_fresh) {
+            if (!host_fresh || h->timeout_sequence != s->last_timeout_sequence) {
                 stop(s); s->revoke = true; s->takeover = true;
                 s->mode = CONTROL_MODE_REMOTE; fence(s, i, h);
             } else if (h->halt_sequence != s->last_halt_sequence) {
@@ -130,6 +133,7 @@ void ControlSource_Advance(ControlSource_t *s, const ControlSourceInput_t *i,
         }
     }
     s->last_host_sequence = h->sequence; s->last_halt_sequence = h->halt_sequence;
+    s->last_timeout_sequence = h->timeout_sequence;
     s->display = !s->valid ? CONTROL_DISPLAY_UNKNOWN : s->takeover ? CONTROL_DISPLAY_TAKEOVER :
         s->mode == CONTROL_MODE_API_RUN ? CONTROL_DISPLAY_API_RUN :
         s->mode == CONTROL_MODE_API_STANDBY ? CONTROL_DISPLAY_API_STANDBY : CONTROL_DISPLAY_REMOTE;

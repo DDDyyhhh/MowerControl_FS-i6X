@@ -38,12 +38,12 @@ static void TestErpmTxCommands(void)
     static const float speeds[] = {
         0.0f, BLADE_FTESC_ERPM_LEVEL_1, BLADE_FTESC_ERPM_LEVEL_2, BLADE_FTESC_ERPM_LEVEL_3
     };
-    /* Default release orientation: 0, +12000, +15000 and +16000 eRPM. */
+    /* Default release orientation: 0, -12000, -15000 and -16000 eRPM. */
     static const uint8_t expected[][5] = {
         {0x00U, 0x00U, 0x00U, 0x00U, 0x00U},
-        {0x00U, 0x00U, 0x2EU, 0xE0U, 0x00U},
-        {0x00U, 0x00U, 0x3AU, 0x98U, 0x00U},
-        {0x00U, 0x00U, 0x3EU, 0x80U, 0x00U}
+        {0xFFU, 0xFFU, 0xD1U, 0x20U, 0x00U},
+        {0xFFU, 0xFFU, 0xC5U, 0x68U, 0x00U},
+        {0xFFU, 0xFFU, 0xC1U, 0x80U, 0x00U}
     };
 
     for (size_t i = 0U; i < sizeof(speeds) / sizeof(speeds[0]); ++i)

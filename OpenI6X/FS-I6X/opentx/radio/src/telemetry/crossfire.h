@@ -24,6 +24,8 @@
 #include <inttypes.h>
 #include "dataconstants.h"
 
+constexpr uint8_t CROSSFIRE_MAX_FRAME_LEN = 64;
+
 // Device address
 #define CSRF_ADDRESS_BROADCAST         0x00
 #define CSRF_ADDRESS_RADIO             0xEA
@@ -68,11 +70,16 @@
 #define SUBCOMMAND_CRSF_BIND           0x01
 
 struct CrossfireSensor {
+  const char * name;
   const uint8_t id;
   const uint8_t subId;
-  const char * name;
   const TelemetryUnit unit;
   const uint8_t precision;
+
+  constexpr CrossfireSensor(uint8_t id, uint8_t subId, const char * name, TelemetryUnit unit, uint8_t precision):
+    name(name), id(id), subId(subId), unit(unit), precision(precision)
+  {
+  }
 };
 
 enum CrossfireSensorIndexes {

@@ -10,12 +10,15 @@
   */
 #define SERIAL_PORT_IMPLEMENTATION
 #include "serial_port.h"
+#include "remote_backend_config.h"
 #include "usart.h" // 包含 usart.h 以使用 huart 句柄
 #include "cmsis_os.h"
 #include <stdio.h>
 #include <stdarg.h>
 #include <string.h>
+#if REMOTE_BACKEND_A28_E34
 extern osMessageQueueId_t Queue_TxDataWirelessHandle;
+#endif
 
 // 缓冲区大小定义
 #define PRINTF_BUFFER_SIZE 128
@@ -35,7 +38,12 @@ static osStatus_t Serial_QueuePutByPort(const UartTxMsg_t* msg, uint32_t timeout
     {
         return osErrorParameter;
     }
+#if REMOTE_BACKEND_A28_E34
     return osMessageQueuePut(Queue_TxDataWirelessHandle, msg, 0, timeout);
+#else
+    (void)timeout;
+    return osErrorResource;
+#endif
 }
 
 /**

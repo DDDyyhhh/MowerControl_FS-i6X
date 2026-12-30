@@ -47,6 +47,10 @@ static void lcdDrawPoint(int x,int y,int flags) {
     assert(x>=0 && x<128 && y>=0 && y<64);
     pixels[y][x]=(flags & ERASE) ? 0 : 1;
 }
+static void lcdDrawColumn(int x,int y,uint32_t mask,uint32_t bits) {
+    for (;mask;mask>>=1,bits>>=1,++y)
+        if(mask & 1U) lcdDrawPoint(x,y,(bits & 1U) ? FORCE : ERASE);
+}
 static void lcdDrawSolidFilledRect(int x,int y,int w,int h,int flags) {
     assert(x>=0 && y>=0 && x+w<=128 && y+h<=64);
     for(int dy=0;dy<h;++dy) for(int dx=0;dx<w;++dx) lcdDrawPoint(x+dx,y+dy,flags);
@@ -160,6 +164,25 @@ static void saveScreen(const char *name) {
 }
 '''.replace('MOWER_HEADER', str(header)).replace('PROBE_HEADER', str(probe)).replace('BOARD_HEADER', str(root/'experiments/ticket03/exp3_board.h'))
 tests = r'''
+static void testDuplicateSocReadings() {
+    MowerUiSnapshot live;
+    g_model.telemetrySensors[8].id=0x06;
+    telemetryItems[8].available=true; telemetryItems[8].value=80;
+    telemetryItems[1].value=101;
+    mowerUiReadLive(live); assert(!(live.valid & MOWER_UI_SOC));
+    telemetryItems[1].value=82;
+    g_model.telemetrySensors[9].id=0x06;
+    telemetryItems[9].available=true; telemetryItems[9].value=70;
+    mowerUiReadLive(live); assert(!(live.valid & MOWER_UI_SOC));
+    telemetryItems[8].old=true; telemetryItems[9].value=65536;
+    mowerUiReadLive(live); assert((live.valid & MOWER_UI_SOC) && live.soc_percent==82);
+    telemetryItems[8].old=false; telemetryItems[8].value=-1;
+    g_model.telemetrySensors[9].type=1; telemetryItems[9].value=60;
+    mowerUiReadLive(live); assert((live.valid & MOWER_UI_SOC) && live.soc_percent==82);
+    telemetryItems[8]={}; telemetryItems[9]={};
+    g_model.telemetrySensors[8]={}; g_model.telemetrySensors[9]={};
+}
+
 int main() {
     // Controller identities can begin at any token; no local edge count is used.
     board={};board.bound=true;board.controller=1;board.hmi=2;
@@ -347,6 +370,7 @@ int main() {
     assert(!(invalidMode.valid & MOWER_UI_WORK_MODE));
     telemetryItems[4].value=1;
     MowerUiSnapshot live;
+    testDuplicateSocReadings();
     channelOutputs[8]=-1000; channelOutputs[5]=1000;
     mowerUiReadLive(live);
     assert(live.telemetry_online && live.soc_percent==82 && !(live.valid & MOWER_UI_HEIGHT_FEEDBACK) && live.bag_command==2);
@@ -899,7 +923,7 @@ static void deliverKey(event_t event) {
     menuMainView(event);
 }
 '''
-    cpp.write_text(prefix+'\n'+function('static int32_t mowerSensor(')+'\n'+function('void mowerUiReadLive(')+'\n'+function('static uint16_t mowerTravelSpeedCms(')+'\n'+declarations+'\n'+function('static Exp3UiState mowerExp3Step(')+'\n'+function('void lcdDrawNumber(coord_t x, coord_t y, int val, LcdFlags flags, uint8_t len)', native_lcd)+'\n'+user+'\n'+wrapper+'\n'+route+'\n'+delivery+'\n'+decoder+'\n'+tests)
+    cpp.write_text(prefix+'\n'+function('static void mowerReadSensors(')+'\n'+function('void mowerUiReadLive(')+'\n'+function('static uint16_t mowerTravelSpeedCms(')+'\n'+declarations+'\n'+function('static Exp3UiState mowerExp3Step(')+'\n'+function('void lcdDrawNumber(coord_t x, coord_t y, int val, LcdFlags flags, uint8_t len)', native_lcd)+'\n'+user+'\n'+wrapper+'\n'+route+'\n'+delivery+'\n'+decoder+'\n'+tests)
     # Compile C separately, matching the firmware language boundary.
     objects=[]
     for src in [root/'experiments/ticket03/exp3_probe.c', root/'OpenI6X/FS-I6X/opentx/radio/src/thirdparty/mini_print/mini_vsnprintf.c']:

@@ -24,9 +24,9 @@ bool CAN_TxPort_Submit(uint8_t mailbox, const CAN_TxMsg_t *msg)
      * explicitly. Never reuse a completed mailbox before Poll settles it. */
     target = &hcan1.Instance->sTxMailBox[mailbox];
     if (msg->ide == CAN_ID_EXT) {
-        target->TIR = ((msg->extId & 0x1FFFFFFFU) << CAN_TI0R_EXID_Pos) | CAN_ID_EXT;
+        target->TIR = ((msg->id & 0x1FFFFFFFU) << CAN_TI0R_EXID_Pos) | CAN_ID_EXT;
     } else {
-        target->TIR = (msg->stdId & 0x7FFU) << CAN_TI0R_STID_Pos;
+        target->TIR = (msg->id & 0x7FFU) << CAN_TI0R_STID_Pos;
     }
     if (msg->rtr != 0U) target->TIR |= CAN_RTR_REMOTE;
     target->TDTR = msg->dlc;

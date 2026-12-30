@@ -105,6 +105,9 @@ static void OID_Set_Speed(unsigned id,int32_t speed) {assert(id>=1 && id<=4);erp
 VELOCITY
 REVERSE
 RC_CONTROL
+RAMP_SUPPORT
+RAMP_CONTROL
+CHASSIS_STOP
 static void gate(ExecutionOwner_t owner) {
     SafetyOwnershipGate_Reset();
     SafetyOwnershipGateInput_t input={false,false,false,true,true,owner,1,0};
@@ -292,6 +295,91 @@ static void escape_cases(void) {
     rc(4095,2048);assert(fabsf(wheel(1)-0.3f)<0.002f);
     puts("PASS actual RC/final OID adapter: front<=50cm reverse <=0.2m/s, proportional/straight, zero knob, ramp-independent stop, stale front escape, side-only straight travel, all safety gates, LOW and API isolation");
 }
+static void manual_ramp_and_immediate_stop_cases(void) {
+    gate(EXECUTION_OWNER_MANUAL_REMOTE);
+    g_app.cfg_ultrasonic_en=0;
+    g_app.cfg_lawn_protect_en=0;
+    g_app.speed=1.0f;
+    g_app.user_set_speed=1.0f;
+    g_app.turn_speed=1.0f;
+    chassis_stop();
+    stopped();
+
+    // Smooth acceleration from standstill (0.15 m/s per 50 ms step).
+    chassis_apply_rc_control_ramped(4095, 2048);
+    assert(fabsf(wheel(1) - 0.15f) < 0.002f && fabsf(wheel(2) - 0.15f) < 0.002f);
+    chassis_apply_rc_control_ramped(4095, 2048);
+    assert(fabsf(wheel(1) - 0.30f) < 0.002f);
+    for (unsigned i = 0; i < 6; ++i) chassis_apply_rc_control_ramped(4095, 2048);
+    assert(fabsf(wheel(1) - 1.0f) < 0.002f);
+
+    // Smooth deceleration on normal stick release (0.25 m/s per 50 ms step).
+    chassis_apply_rc_control_ramped(2048, 2048);
+    assert(fabsf(wheel(1) - 0.75f) < 0.002f);
+    chassis_apply_rc_control_ramped(2048, 2048);
+    assert(fabsf(wheel(1) - 0.50f) < 0.002f);
+    chassis_apply_rc_control_ramped(2048, 2048);
+    assert(fabsf(wheel(1) - 0.25f) < 0.002f);
+    chassis_apply_rc_control_ramped(2048, 2048);
+    stopped();
+
+    // Ramp up again, then trigger immediate chassis_stop() (e.g., E-stop / CH5 / timeout).
+    for (unsigned i = 0; i < 7; ++i) chassis_apply_rc_control_ramped(4095, 2048);
+    assert(fabsf(wheel(1) - 1.0f) < 0.002f);
+    chassis_stop();
+    stopped();
+    assert(g_rc_ramped_vx == 0.0f && g_rc_ramped_omega == 0.0f);
+
+    // After recovery, acceleration restarts cleanly from 0 (no stale velocity burst).
+    chassis_apply_rc_control_ramped(4095, 2048);
+    assert(fabsf(wheel(1) - 0.15f) < 0.002f);
+
+    // Moving arc turns: outer wheel holds commanded travel speed (no overspeed),
+    // inner wheel slows smoothly to +15% at full steering (never reverses) so
+    // ground turns are crisp without snapping into an in-place U-turn.
+    chassis_stop();
+    for (unsigned i = 0; i < 12; ++i) chassis_apply_rc_control_ramped(4095, 0);
+    // Forward + turn_in>0: left (2,4) outer = +1.0 m/s, right (1,3) inner = +0.15 m/s.
+    assert(fabsf(wheel(2) - 1.0f) < 0.005f && fabsf(wheel(4) - 1.0f) < 0.005f);
+    assert(fabsf(wheel(1) - 0.15f) < 0.005f && fabsf(wheel(3) - 0.15f) < 0.005f);
+
+    chassis_stop();
+    for (unsigned i = 0; i < 12; ++i) chassis_apply_rc_control_ramped(4095, 4095);
+    // Forward + turn_in<0: right (1,3) outer = +1.0 m/s, left (2,4) inner = +0.15 m/s.
+    assert(fabsf(wheel(1) - 1.0f) < 0.005f && fabsf(wheel(3) - 1.0f) < 0.005f);
+    assert(fabsf(wheel(2) - 0.15f) < 0.005f && fabsf(wheel(4) - 0.15f) < 0.005f);
+
+    chassis_stop();
+    for (unsigned i = 0; i < 12; ++i) chassis_apply_rc_control_ramped(0, 0);
+    // Reverse + turn_in>0 (turn_in_dir<0): left outer = -0.8 m/s, right inner = -0.12 m/s.
+    assert(fabsf(wheel(2) + 0.8f) < 0.005f && fabsf(wheel(4) + 0.8f) < 0.005f);
+    assert(fabsf(wheel(1) + 0.12f) < 0.005f && fabsf(wheel(3) + 0.12f) < 0.005f);
+
+    chassis_stop();
+    for (unsigned i = 0; i < 12; ++i) chassis_apply_rc_control_ramped(0, 4095);
+    // Reverse + turn_in<0 (turn_in_dir>0): right outer = -0.8 m/s, left inner = -0.12 m/s.
+    assert(fabsf(wheel(1) + 0.8f) < 0.005f && fabsf(wheel(3) + 0.8f) < 0.005f);
+    assert(fabsf(wheel(2) + 0.12f) < 0.005f && fabsf(wheel(4) + 0.12f) < 0.005f);
+
+    // Lawn-protect mode also keeps inner wheel positive (+15%, no reversal).
+    g_app.cfg_lawn_protect_en = 1;
+    chassis_stop();
+    for (unsigned i = 0; i < 12; ++i) chassis_apply_rc_control_ramped(4095, 0);
+    assert(fabsf(wheel(2) - 1.0f) < 0.005f && fabsf(wheel(1) - 0.15f) < 0.005f);
+    g_app.cfg_lawn_protect_en = 0;
+
+    // In-place pivot remains unchanged (+/-0.32 m/s at speed=1.0, turn_speed=1.0).
+    chassis_stop();
+    for (unsigned i = 0; i < 6; ++i) chassis_apply_rc_control_ramped(2048, 0);
+    assert(fabsf(wheel(2) - 0.32f) < 0.005f && fabsf(wheel(1) + 0.32f) < 0.005f);
+
+    // SafetyOwnershipGate rejection immediately zeroes wheel output even with non-zero ramp.
+    SafetyOwnershipGateInput_t deny={true,false,false,true,true,EXECUTION_OWNER_MANUAL_REMOTE,2,0};
+    SafetyOwnershipGate_Update(&deny);
+    chassis_apply_rc_control_ramped(4095, 2048);
+    stopped();
+    puts("PASS manual velocity ramp & moving arc turns: smooth accel/decel, fwd/rev left/right differential, lawn-protect clamp, pivot preserved, immediate chassis_stop reset");
+}
 int main(void) {
     float distances[4];
     TelemetrySnapshot_Reset();g_app.cfg_ultrasonic_en=1;
@@ -339,6 +427,7 @@ int main(void) {
     missing_ranges_cases();
     unplugged_module_cases();
     escape_cases();
+    manual_ramp_and_immediate_stop_cases();
     puts("PASS production SR04/Motion/E0: front d2/d3 only, 39/40/41cm, off/no-data/1000ms stale, filter, atomic snapshot and clock wrap; no fault/emergency");
 }
 '''.replace('MOTION',motion[a:b])
@@ -346,7 +435,9 @@ chassis=(core/'UserDev/chassis_control.c').read_text()
 backend=(core/'UserDev/remote_backend.c').read_text()
 header=(core/'Inc/chassis_control.h').read_text()
 constants=''.join(re.findall(r'^\s*#define\s+(?:RC_DEADZONE|TRACK_WIDTH|WHEEL_DIAMETER|PI|GEAR_RATIO|OID_NODE_FL|OID_NODE_FR|OID_NODE_RL|OID_NODE_RR|OID_POLE_PAIRS)\s+[^\n]+\n',header,re.M))
-source=source.replace('CONSTANTS',constants).replace('VELOCITY',c_function(chassis,'void set_chassis_velocity(')).replace('REVERSE',c_function(backend,'float RemoteBackend_ApplyReverseSpeed(')).replace('RC_CONTROL',c_function(chassis,'void set_chassis_rc_control('))
+ramp_defs=''.join(re.findall(r'^\s*#define\s+CHASSIS_RC_(?:(?:VX|OMEGA)_(?:ACCEL|DECEL)_STEP_(?:MPS|RPS)|ARC_INNER_GAIN(?:_LAWN)?)\s+[^\n]+\n',chassis,re.M))
+ramp_support=ramp_defs+'static float g_rc_ramped_vx = 0.0f;\nstatic float g_rc_ramped_omega = 0.0f;\n'+c_function(chassis,'static float chassis_ramp_axis(')
+source=source.replace('CONSTANTS',constants).replace('VELOCITY',c_function(chassis,'void set_chassis_velocity(')).replace('REVERSE',c_function(backend,'float RemoteBackend_ApplyReverseSpeed(')).replace('RC_CONTROL',c_function(chassis,'void set_chassis_rc_control(')).replace('RAMP_SUPPORT',ramp_support).replace('RAMP_CONTROL',c_function(chassis,'static void chassis_apply_rc_control_ramped(')).replace('CHASSIS_STOP',c_function(chassis,'void chassis_stop('))
 ramp_start=motion.index('        float target_speed = g_app.user_set_speed;')
 ramp_end=motion.index('        g_app.speed = g_app.current_ramped_speed;',ramp_start)
 ramp_end=motion.index('\n',ramp_end)

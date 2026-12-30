@@ -352,9 +352,8 @@ bool isCrossfireOutputBufferAvailable() {
 
 
 #define MIN_FRAME_LEN         3                       // Min size of the buffer needed to begin processing (HDR + LEN + 1)
-#define MAX_FRAME_LEN         64                      // A whole CRSF packet including header and length can not exceed 64 bytes
 #define MIN_PAYLOAD_LEN       3                       // Min value for the LEN field (TYPE + 1 payload + CRC)
-#define MAX_PAYLOAD_LEN       (MAX_FRAME_LEN-2)       // Max value for the LEN field (MAX - HDR - LEN)
+#define MAX_PAYLOAD_LEN       (CROSSFIRE_MAX_FRAME_LEN-2)       // Max value for the LEN field (MAX - HDR - LEN)
 
 bool _checkFrameCRC(uint8_t* rxBuffer) {
   uint8_t len = rxBuffer[1];
@@ -430,7 +429,7 @@ void processCrossfireTelemetryData(uint8_t data) {
     return;
   }
 
-  if (telemetryRxBufferCount < MAX_FRAME_LEN) {
+  if (telemetryRxBufferCount < CROSSFIRE_MAX_FRAME_LEN) {
     telemetryRxBuffer[telemetryRxBufferCount++] = data;
   } else {
     TRACE("[XF] buf size %d err", telemetryRxBufferCount);

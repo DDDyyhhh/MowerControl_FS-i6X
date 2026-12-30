@@ -15,6 +15,9 @@ option(MOWER_BLADE_OK "Build mower OK blade control release candidate" OFF)
 # Never use for a delivery build.
 option(MOWER_NAV_TEST_ESTOP_BYPASS "Navigation test only: disable the PD1 vehicle emergency button" OFF)
 if(MOWER_NAV_TEST_ESTOP_BYPASS)
+    if(NOT MOWER_BUILD_PRESET STREQUAL "mower-ok-nav-estop-off")
+        message(FATAL_ERROR "PD1 emergency stop is required. Set MOWER_NAV_TEST_ESTOP_BYPASS=OFF and reconfigure.")
+    endif()
     message(WARNING "MOWER_NAV_TEST_ESTOP_BYPASS=ON: the PD1 vehicle emergency button is DISABLED in this build")
 endif()
 
@@ -157,7 +160,7 @@ if(MOWER_BLADE_OK)
 endif()
 
 if(MOWER_NAV_TEST_ESTOP_BYPASS)
-    target_compile_definitions(${PROJECT_NAME} PRIVATE VEHICLE_ESTOP_ENABLED=0)
+    target_compile_definitions(${PROJECT_NAME} PRIVATE MOWER_NAV_TEST_ESTOP_BYPASS=1 VEHICLE_ESTOP_ENABLED=0)
 endif()
 
 # The historical upper-case .C extension is C++ by convention; this source is C.
@@ -201,6 +204,9 @@ target_compile_options(${PROJECT_NAME} PRIVATE
     $<$<CONFIG:Debug>:-Og;-g3>
     $<$<CONFIG:Release>:-Os;-g3>
 )
+
+set_property(SOURCE Core/UserDev/flysky_ibus_servo.c APPEND PROPERTY
+    COMPILE_OPTIONS "$<$<CONFIG:Release>:-O3>")
 
 target_link_options(${PROJECT_NAME} PRIVATE
     ${MCU_FLAGS}

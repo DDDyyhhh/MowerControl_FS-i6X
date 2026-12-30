@@ -3,6 +3,7 @@
 #include <string.h>
 #include "can_tx_scheduler.h"
 #include "can_tx_port.h"
+#include "byte_order.h"
 #include "cmsis_os.h"
 #include "oid_can.h"
 #include "flipsky_can.h"
@@ -109,7 +110,7 @@ static void TestStopSurvivesFailures(void)
     assert(!d.stop_pending && d.submit_failures == 2 && d.transmit_failures == 2);
     assert(d.retry_count == 4 && d.stop_success_count == 1 && d.last_success_ms == 7);
     for (unsigned i = 0; i < attempts; ++i) {
-        assert(sent_mailbox[i] == 2 && sent[i].extId == 0x9a18 && sent[i].dlc == 5);
+        assert(sent_mailbox[i] == 2 && sent[i].ide == CAN_ID_EXT && sent[i].id == 0x9a18 && sent[i].dlc == 5);
         assert(!sent[i].data[0] && !sent[i].data[1] && !sent[i].data[2] && !sent[i].data[3]);
     }
 }
@@ -138,7 +139,7 @@ static void TestStopCancelsRunWithoutTouchingOtherMailboxes(void)
     assert(!Diagnostics().stop_pending && attempts == 4);
     assert(!Step(6)); /* Rejected run was not cached for replay. */
     assert(Flipsky_CAN_SetSpeedErpm(16000)); assert(Step(7));
-    assert(sent[4].data[2] == 0x3e && sent[4].data[3] == 0x80);
+    assert(ByteOrder_GetU32BE(sent[4].data) == (uint32_t)-16000);
 }
 
 static void TestOldResultCannotClearNewStop(void)
@@ -198,21 +199,21 @@ static void TestLatestRunAndProtocolGuards(void)
     assert(!CAN_Enqueue_BladeControl_Message(0x9a18, zero, 5, false));
     assert(Flipsky_CAN_SetSpeedErpm(14000));
     assert(Flipsky_CAN_SetSpeedErpm(16000)); assert(Step(0));
-    assert(sent[0].data[2] == 0x3e && sent[0].data[3] == 0x80);
+    assert(ByteOrder_GetU32BE(sent[0].data) == (uint32_t)-16000);
     /* Newer run survives failure of the older mailbox generation. */
     assert(Flipsky_CAN_SetSpeedErpm(15500)); results[2] = CAN_TX_TRANSMIT_ERROR;
-    assert(Step(1)); assert(sent[1].data[2] == 0x3c && sent[1].data[3] == 0x8c);
+    assert(Step(1)); assert(ByteOrder_GetU32BE(sent[1].data) == (uint32_t)-15500);
     results[2] = CAN_TX_SUCCESS; assert(Step(2)); /* unrelated FIFO uses mailbox 0 */
-    assert(sent_mailbox[2] == 0 && sent[2].extId == 0x9b18);
+    assert(sent_mailbox[2] == 0 && sent[2].ide == CAN_ID_EXT && sent[2].id == 0x9b18);
     results[0] = CAN_TX_SUCCESS; assert(!Step(3));
     assert(Flipsky_CAN_SetCurrentPercent(50)); assert(Step(4));
-    assert(sent[3].extId == 0x9a03 && sent[3].dlc == 6);
+    assert(sent[3].ide == CAN_ID_EXT && sent[3].id == 0x9a03 && sent[3].dlc == 6);
     results[2] = CAN_TX_SUCCESS; assert(!Step(5));
     assert(Flipsky_CAN_SetDutyCycle(50)); assert(Step(6));
-    assert(sent[4].extId == 0x9a02 && sent[4].dlc == 7);
+    assert(sent[4].ide == CAN_ID_EXT && sent[4].id == 0x9a02 && sent[4].dlc == 7);
     assert(Flipsky_CAN_Stop()); assert(!Step(7)); assert(aborts[2] == 1);
     results[2] = CAN_TX_ABORTED; assert(Step(8));
-    assert(sent[5].extId == 0x9a03 && !sent[5].data[2]);
+    assert(sent[5].ide == CAN_ID_EXT && sent[5].id == 0x9a03 && !sent[5].data[2]);
     /* Release is a blade stop: rejected by the ordinary queue, 5 zero bytes only. */
     assert(!CAN_Enqueue_Ext_Message(0x9a15, zero, 5, 0));
     assert(!CAN_Enqueue_BladeControl_Message(0x9a15, zero, 6, true));
@@ -221,7 +222,7 @@ static void TestLatestRunAndProtocolGuards(void)
     assert(Flipsky_CAN_Release()); assert(Diagnostics().stop_pending);
     results[2] = CAN_TX_SUCCESS; assert(!Step(9)); assert(!Diagnostics().stop_pending);
     assert(Flipsky_CAN_Release()); assert(Step(10));
-    assert(sent[6].extId == 0x9a15 && sent[6].dlc == 5 && sent_mailbox[6] == 2);
+    assert(sent[6].ide == CAN_ID_EXT && sent[6].id == 0x9a15 && sent[6].dlc == 5 && sent_mailbox[6] == 2);
     assert(Diagnostics().stop_pending);
     results[2] = CAN_TX_SUCCESS; assert(!Step(11)); assert(!Diagnostics().stop_pending);
 }
@@ -253,7 +254,7 @@ static void TestActualBladeMotorAndSafetyGate(void)
     results[2] = CAN_TX_SUCCESS; assert(!Step(2));
     assert(!Step(3)); /* Hardware recovery alone cannot replay rejected start. */
     assert(BladeMotor_SetSpeed(14000) == HAL_OK); assert(Step(3));
-    assert(sent[2].data[2] == 0x36 && sent[2].data[3] == 0xb0);
+    assert(ByteOrder_GetU32BE(sent[2].data) == (uint32_t)-14000);
     input.software_locked = true; SafetyOwnershipGate_Update(&input);
     assert(BladeMotor_SetSpeed(16000) == HAL_OK); /* gate forces zero */
     assert(!Step(4) && aborts[2] == 1);
@@ -262,6 +263,26 @@ static void TestActualBladeMotorAndSafetyGate(void)
     assert(BladeMotor_SetSpeed(14000) == HAL_OK);
     results[2] = CAN_TX_SUCCESS; assert(!Step(6));
     assert(!Step(7) && attempts == 4);
+}
+static void TestExtendedFramesStayOutOfWheelRetrySlots(void)
+{
+    uint8_t data[8] = {0};
+    CAN_TxMsg_t msg;
+    Reset();
+
+    now_ms = 10U;
+    assert(CAN_Enqueue_Ext_Message(0xe0010001U, data, 8U, 0U));
+    fail_submit = true;
+    assert(!Step(11U));
+    assert(attempts == 1U && sent[0].ide == CAN_ID_EXT && sent[0].id == 0x10001U);
+    assert(sent[0].queued_at_ms == 10U);
+    fail_submit = false;
+    assert(!Step(12U) && attempts == 1U);
+
+    CAN_Retry_TxMessage(&sent[0], 1U);
+    CAN_Retry_TxMessage(&sent[0], 2U);
+    assert(!CAN_TryGet_Control_Message(&msg));
+    assert(!CAN_TryGet_SpeedQuery(&msg));
 }
 static void TestBusOffRecovery(void)
 {
@@ -276,7 +297,7 @@ static void TestBusOffRecovery(void)
     /* The mailbox is reusable afterwards and a fresh frame gets a fresh timeout. */
     results[0] = CAN_TX_ABORTED;
     assert(CAN_Enqueue_Message(0x124U, data, 8U, 0U));
-    assert(Step(151U)); assert(attempts == 2U && sent_mailbox[1] == 0U && sent[1].stdId == 0x124U);
+    assert(Step(151U)); assert(attempts == 2U && sent_mailbox[1] == 0U && sent[1].ide == CAN_ID_STD && sent[1].id == 0x124U);
     (void)Step(151U + CAN_GENERAL_TX_ATTEMPT_TIMEOUT_MS); assert(aborts[0] == 1U);
     /* Bus-off entries are counted per edge. */
     Reset(); assert(g_can_bus_off_events == 0U);
@@ -285,9 +306,72 @@ static void TestBusOffRecovery(void)
     bus_off = true; (void)Step(4U); assert(g_can_bus_off_events == 2U);
 }
 
+static void TestWheelStopRetryAndSupersession(void)
+{
+    uint8_t drive[5] = {OID_CMD_SPEED, 0x00, 0x00, 0x10, 0x00};
+    uint8_t stop[5] = {OID_CMD_SPEED, 0x00, 0x00, 0x00, 0x00};
+
+    /* 1. Wheel stop lost to arbitration or bus error is retried on next step. */
+    Reset();
+    assert(CAN_Enqueue_Control_Message(1U, stop, 5U, 0U));
+    assert(Step(10U));
+    assert(attempts == 1U && sent_mailbox[0] == 0U && sent[0].id == 1U && sent[0].data[3] == 0U);
+    results[0] = CAN_TX_ARBITRATION_LOST;
+    assert(Step(11U));
+    assert(attempts == 2U && sent_mailbox[1] == 0U && sent[1].id == 1U && sent[1].data[3] == 0U);
+    results[0] = CAN_TX_TRANSMIT_ERROR;
+    assert(Step(12U));
+    assert(attempts == 3U && sent[2].id == 1U && sent[2].data[3] == 0U);
+    results[0] = CAN_TX_SUCCESS;
+    assert(!Step(13U) && attempts == 3U);
+
+    /* 2. Pending wheel stop immediately aborts an in-flight non-zero frame for the
+     *    same node, never places the same node in both mailboxes, and never replays
+     *    the aborted non-zero frame. Another wheel node still uses mailbox 1. */
+    Reset();
+    assert(CAN_Enqueue_Control_Message(1U, drive, 5U, 0U));
+    assert(Step(20U));
+    assert(attempts == 1U && sent_mailbox[0] == 0U && sent[0].data[3] == 0x10U);
+    assert(CAN_Enqueue_Control_Message(1U, stop, 5U, 0U));
+    assert(CAN_Enqueue_Control_Message(2U, drive, 5U, 0U));
+    assert(Step(21U));
+    assert(aborts[0] == 1U);
+    assert(attempts == 2U && sent_mailbox[1] == 1U && sent[1].id == 2U);
+    /* Node 1 stop waits until mailbox 0 settles rather than racing in mailbox 1. */
+    results[1] = CAN_TX_SUCCESS;
+    assert(!Step(22U) && attempts == 2U);
+    results[0] = CAN_TX_ABORTED;
+    assert(Step(23U));
+    assert(attempts == 3U && sent[2].id == 1U && sent[2].data[3] == 0U);
+    results[0] = CAN_TX_SUCCESS;
+    assert(!Step(24U) && attempts == 3U);
+
+    /* 3. A wheel stop aborted by bus-off timeout is retained and retried. */
+    Reset();
+    assert(CAN_Enqueue_Control_Message(3U, stop, 5U, 0U));
+    assert(Step(100U));
+    assert(!Step(100U + CAN_GENERAL_TX_ATTEMPT_TIMEOUT_MS + 1U) && aborts[0] == 1U);
+    results[0] = CAN_TX_ABORTED;
+    assert(Step(122U));
+    assert(attempts == 2U && sent[1].id == 3U && sent[1].data[3] == 0U);
+    results[0] = CAN_TX_SUCCESS;
+    assert(!Step(123U) && attempts == 2U);
+
+    /* 4. A failed older non-zero wheel command never overwrites a newer stop. */
+    Reset();
+    assert(CAN_Enqueue_Control_Message(4U, drive, 5U, 0U));
+    assert(Step(200U));
+    assert(CAN_Enqueue_Control_Message(4U, stop, 5U, 0U));
+    results[0] = CAN_TX_TRANSMIT_ERROR;
+    assert(Step(201U));
+    assert(attempts == 2U && sent[1].id == 4U && sent[1].data[3] == 0U);
+}
+
 int main(void)
 {
     TestBusOffRecovery();
+    TestWheelStopRetryAndSupersession();
+    TestExtendedFramesStayOutOfWheelRetrySlots();
     TestStopSurvivesFailures();
     TestStopCancelsRunWithoutTouchingOtherMailboxes();
     TestOldResultCannotClearNewStop();

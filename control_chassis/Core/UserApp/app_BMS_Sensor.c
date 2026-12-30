@@ -271,9 +271,16 @@ static void Send_Telemetry_Core_Frame(void)
     if (g_app.is_bag_full)
         status_flags |= (1 << 2); // Bit 2
 
-    // 将割刀档位 (0~3) 移位到 Bit 4 和 Bit 5
-    // 注意：如果是 API 模式，反馈 API 的设定值；如果是遥控模式，反馈遥控器的设定值
-    status_flags |= ((g_app.knob_blade & 0x03) << 4);
+    // API 回显设定值，正式遥控模式与遥控器共用 Motion 确认后的 E9 档位。
+    uint8_t blade_gear = g_app.knob_blade & 0x03U;
+#if MOWER_CH8_CONTROL_ENABLED
+    if (tx_buf[4] == CONTROL_MODE_REMOTE)
+    {
+        uint16_t status = TelemetrySnapshot_ReadFastStatus();
+        blade_gear = (status & 1U) ? ((status >> 1) & 0x03U) : 0U;
+    }
+#endif
+    status_flags |= (blade_gear << 4);
 
     tx_buf[7] = status_flags;
 

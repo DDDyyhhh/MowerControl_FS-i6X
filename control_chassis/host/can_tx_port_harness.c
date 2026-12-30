@@ -9,7 +9,7 @@ CAN_HandleTypeDef hcan1 = {&device, HAL_CAN_STATE_LISTENING};
 uint32_t HAL_CAN_GetError(CAN_HandleTypeDef *h) { assert(h == &hcan1); return 0xaabbU; }
 int main(void)
 {
-    CAN_TxMsg_t msg = {.extId = 0x9a18, .ide = CAN_ID_EXT, .dlc = 5,
+    CAN_TxMsg_t msg = {.id = 0xe0009a18U, .ide = CAN_ID_EXT, .dlc = 5,
                        .data = {0, 0, 0x3e, 0x80, 0, 0, 0, 0}};
     for (uint8_t m = 0; m < 3; ++m) {
         memset(&device, 0, sizeof(device)); device.TSR = CAN_TSR_TME0 << m;
@@ -20,7 +20,7 @@ int main(void)
         assert(device.sTxMailBox[m].TDHR == 0U);
         assert(!device.sTxMailBox[(m + 1U) % 3U].TIR);
     }
-    msg.ide = CAN_ID_STD; msg.stdId = 0x507; msg.rtr = 1;
+    msg.ide = CAN_ID_STD; msg.id = 0xfffffd07U; msg.rtr = 1;
     assert(CAN_TxPort_Submit(2, &msg));
     assert(device.sTxMailBox[2].TIR == ((0x507U << 21) | 3U));
     device.TSR |= CAN_TSR_RQCP0 << 16;

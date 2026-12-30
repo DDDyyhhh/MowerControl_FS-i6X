@@ -149,6 +149,7 @@ inline void drawTimer(coord_t x, coord_t y, int32_t tme, LcdFlags att)
 #define DOTTED                         0x55
 
 void lcdDrawPoint(coord_t x, coord_t y, LcdFlags att=0);
+void lcdDrawColumn(coord_t x, coord_t y, uint32_t mask, uint32_t bits);
 void lcdMaskPoint(uint8_t *p, uint8_t mask, LcdFlags att=0);
 void lcdDrawSolidHorizontalLine(coord_t x, coord_t y, coord_t w, LcdFlags att=0);
 void lcdDrawHorizontalLine(coord_t x, coord_t y, coord_t w, uint8_t pat, LcdFlags att=0);

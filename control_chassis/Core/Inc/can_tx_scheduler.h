@@ -11,13 +11,12 @@
 
 typedef struct
 {
-    uint32_t stdId;
-    uint32_t extId;
+    uint32_t id;
+    uint32_t queued_at_ms;
+    uint8_t data[8];
     uint8_t ide;
     uint8_t dlc;
     uint8_t rtr;
-    uint8_t data[8];
-    uint32_t queued_at_ms;
 } CAN_TxMsg_t;
 
 typedef struct

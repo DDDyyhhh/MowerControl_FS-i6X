@@ -36,10 +36,15 @@ void resetFlySkySensHilDiagnostics()
 #define PRESSURE_MASK 0x7FFFF
 
 struct FlySkySensor {
-  const uint16_t id;
   const char *name;
+  const uint16_t id;
   const TelemetryUnit unit;
   const uint8_t precision;
+
+  constexpr FlySkySensor(uint16_t id, const char *name, TelemetryUnit unit, uint8_t precision):
+    name(name), id(id), unit(unit), precision(precision)
+  {
+  }
 };
 
 // telemetry sensors ID

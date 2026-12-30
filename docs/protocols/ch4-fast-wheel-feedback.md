@@ -1,8 +1,8 @@
 # CH4 紧凑请求、E9快速状态与轮速诊断
 
-本契约适用于正式 `MOWER_BLADE_OK_ENABLED=1` 双端固件。当前逻辑协议0x36，地址10/E9使用四字节profile3；高半字授权阶段和令牌见[开机授权协议](startup-authorization-v36.md)。两端必须配套升级并对接收机重新上电，旧0x33/0x34和两字节E9不能进入授权流程。以下低16位运行状态及轮速契约继续有效。
+正式 `MOWER_BLADE_OK_ENABLED=1` 固件使用[双端协议 0x39](ultrasonic-control-v39.md)。CH4 紧凑请求沿用 [v36 的 9 字上行格式](startup-authorization-v36.md)。地址 10/E9 使用四字节 profile3，高半字携带授权阶段和令牌。以下低 16 位运行状态及轮速契约继续有效。两端必须配套升级并对接收机重新上电，旧 0x33/0x34 和两字节 E9 不能进入授权流程。
 
-## 紧凑上行
+## 历史紧凑上行格式（18 字）
 
 仅BLAD/UNLK上下文、target=1、request=action且action/generation可无损放入16位的Confirm/Cancel/Query使用。其它消息仍为原90字格式，32位值不截断。
 

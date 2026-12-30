@@ -31,6 +31,25 @@ coord_t lcdLastRightPos;
 coord_t lcdNextPos;
 coord_t lcdLastLeftPos;
 
+void lcdDrawColumn(coord_t x, coord_t y, uint32_t mask, uint32_t bits)
+{
+  if (x < 0 || x >= LCD_W || y <= -32 || y >= LCD_H) return;
+  if (y < 0) {
+    mask >>= -y;
+    bits >>= -y;
+    y = 0;
+  }
+  unsigned offset = (y / 8) * LCD_W + x;
+  mask <<= y % 8;
+  bits <<= y % 8;
+  while (mask && offset < DISPLAY_BUFFER_SIZE) {
+    displayBuf[offset] = (displayBuf[offset] & ~mask) | (bits & mask);
+    mask >>= 8;
+    bits >>= 8;
+    offset += LCD_W;
+  }
+}
+
 void lcdPutPattern(coord_t x, coord_t y, const uint8_t * pattern, uint8_t width, uint8_t height, LcdFlags flags)
 {
   bool blink = false;
@@ -47,8 +66,13 @@ void lcdPutPattern(coord_t x, coord_t y, const uint8_t * pattern, uint8_t width,
     }
   }
 
-  uint8_t lines = (height + 7) / 8;
-  assert(lines <= 5);
+  const unsigned lines = (height + 7) / 8;
+  assert(lines <= 2);
+  const unsigned pad = height < 12 && inv && y > 0;
+  const int top = y - int(pad);
+  const unsigned rows = height + (height < 12) + pad;
+  const uint32_t glyphMask = (1U << (height + (FONTSIZE(flags) == SMLSIZE))) - 1U;
+  const uint32_t rowMask = (1U << rows) - 1U;
 
   for (int8_t i = 0; i < width + 2; i++) {
     if (x >= LCD_W) {
@@ -57,7 +81,7 @@ void lcdPutPattern(coord_t x, coord_t y, const uint8_t * pattern, uint8_t width,
       continue;
     }
 
-    uint8_t b[5] = {0};
+    uint32_t column = 0;
     if (i == 0) {
       if (x == 0 || !inv) {
         lcdNextPos++;
@@ -67,22 +91,11 @@ void lcdPutPattern(coord_t x, coord_t y, const uint8_t * pattern, uint8_t width,
         x--;
       }
     } else if (i <= width) {
-      bool skip = true;
-      for (uint32_t j = 0; j < lines; j++) {
-        b[j] = *(pattern++); /*top byte*/
-        if (b[j] != 0xff) {
-          skip = false;
-        }
-      }
-      if (skip) {
-        if (flags & FIXEDWIDTH) {
-          for (uint32_t j=0; j<lines; j++) {
-            b[j] = 0;
-          }
-        }
-        else {
-          continue;
-        }
+      column = *pattern++;
+      if (lines == 2) column |= uint32_t(*pattern++) << 8;
+      if (column == (lines == 2 ? 0xffffU : 0xffU)) {
+        if (!(flags & FIXEDWIDTH)) continue;
+        column = 0;
       }
       if ((flags & CONDENSED) && i == 2) {
         /*condense the letter by skipping column 3 */
@@ -90,25 +103,15 @@ void lcdPutPattern(coord_t x, coord_t y, const uint8_t * pattern, uint8_t width,
       }
     }
 
-    for (int8_t j=-1; j<=height; j++) {
-      bool plot;
-      if (j < 0 || ((j == height) && !(FONTSIZE(flags) == SMLSIZE))) {
-        plot = false;
-        if (height >= 12) continue;
-        if (j<0 && !inv) continue;
-        if (y+j < 0) continue;
+    if (!blink) {
+      column = (column & glyphMask) << pad;
+      if (inv) column ^= rowMask;
+      if (flags & VERTICAL) {
+        for (unsigned j = 0; j < rows; ++j)
+          lcdDrawPoint(top + int(j), LCD_H-x, (column & (1U << j)) ? FORCE : ERASE);
       }
       else {
-        uint8_t line = (j / 8);
-        uint8_t pixel = (j % 8);
-        plot = b[line] & (1 << pixel);
-      }
-      if (inv) plot = !plot;
-      if (!blink) {
-        if (flags & VERTICAL)
-          lcdDrawPoint(y+j, LCD_H-x, plot ? FORCE : ERASE);
-        else
-          lcdDrawPoint(x, y+j, plot ? FORCE : ERASE);
+        lcdDrawColumn(x, top, rowMask, column);
       }
     }
     x++;
@@ -581,6 +584,20 @@ void lcdDrawRect(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t pat, LcdFla
 #if !defined(BOOT)
 void lcdDrawFilledRect(coord_t x, coord_t y, coord_t w, coord_t h, uint8_t pat, LcdFlags att)
 {
+  if (pat == SOLID && !(att & ROUND) && x >= 0 && y >= 0 && x < LCD_W) {
+    if (w > LCD_W - x) w = LCD_W - x;
+    while (h > 0 && y < LCD_H) {
+      int rows = 8 - y % 8;
+      if (rows > h) rows = h;
+      uint8_t mask = ((1U << rows) - 1U) << (y % 8);
+      uint8_t *line = &displayBuf[y / 8 * LCD_W + x];
+      for (int col = 0; col < w; ++col)
+        lcdMaskPoint(line + col, mask, att);
+      y += rows;
+      h -= rows;
+    }
+    return;
+  }
   for (coord_t i=y; i<y+h; i++) {    // cast to coord_t needed otherwise (y+h) is promoted to int (see #5055)
     if ((att&ROUND) && (i==y || i==y+h-1))
       lcdDrawHorizontalLine(x+1, i, w-2, pat, att);

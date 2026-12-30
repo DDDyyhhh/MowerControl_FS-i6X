@@ -34,6 +34,7 @@
       "displayName": "Mower CH4/OK/CH7 accepted release",
       "binaryDir": "${sourceDir}/build/gcc15/mower-ok-release",
       "cacheVariables": {
+        "MOWER_BUILD_PRESET": "${presetName}",
         "MOWER_BLADE_OK": "ON",
         "MOWER_IBUS_TIMEOUT_MS": "300"
       }

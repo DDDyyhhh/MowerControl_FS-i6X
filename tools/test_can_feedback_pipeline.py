@@ -11,8 +11,10 @@ function = c_function
 chassis=(core/'UserDev/chassis_control.c').read_text()
 wheel=function(chassis,'bool chassis_control_read_wheel_feedback(')
 convert=function(chassis,'static int16_t chassis_erpm_to_speed_mmps(')
+send_core=function((core/'UserApp/app_BMS_Sensor.c').read_text(),'static void Send_Telemetry_Core_Frame(void)\n{')
 prefix=r'''
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
@@ -23,6 +25,20 @@ prefix=r'''
 #include "can_tx_port.h"
 #include "cmsis_os.h"
 #include "FreeRTOS.h"
+#define REMOTE_BACKEND_A28_E34 0
+#define REMOTE_BACKEND_FLYSKY_IBUS 1
+#define MOWER_BLADE_OK_ENABLED 1
+#include "remote_backend_config.h"
+#include "control_source.h"
+#include "byte_order.h"
+#define CHASSIS_ODOM_CAN_ID 0x507U
+static uint8_t Ctrl_Mode;
+static float host_vx,host_omega;
+static uint16_t mapped_throttle=2048,mapped_steering=2048;
+static struct {
+ float user_set_speed,turn_speed;
+ uint8_t voltage_int,bms_temp,grass_bag_status,is_bag_connected,is_bag_full,knob_blade;
+} g_app;
 #define OID_NODE_FL 2
 #define OID_NODE_FR 1
 #define OID_NODE_RL 4
@@ -58,31 +74,40 @@ osStatus_t osMessageQueueGet(osMessageQueueId_t q,void *p,uint8_t *pri,uint32_t 
 }
 bool CAN_TxPort_Submit(uint8_t m, const CAN_TxMsg_t *msg) {
  sent[attempts++] = *msg;
- if(inject_stop) { uint8_t zero[5]={2,0,0,0,0}; CAN_Enqueue_Control_Message(msg->stdId,zero,5,0);inject_stop=0; }
+ if(inject_stop) { uint8_t zero[5]={2,0,0,0,0}; assert(msg->ide==CAN_ID_STD); CAN_Enqueue_Control_Message(msg->id,zero,5,0);inject_stop=0; }
  if(fail_send) return false;
  busy[m]=true; return true;
 }
 '''
 tests=r'''
 static void step(void) { (void)CAN_TxScheduler_Process(); assert(!critical_depth); }
+static void check_blade_status(uint8_t blade_bits, bool permitted, uint8_t expected_flags) {
+ TelemetrySources_t source={.control_mode_valid=true,.final_owner_run_permitted=permitted,
+                            .blade_output_bits=blade_bits};
+ TelemetrySnapshot_Update(&source,now_ms);
+ unsigned before=attempts;
+ Send_Telemetry_Core_Frame();step();
+ assert(attempts==before+1 && sent[before].id==0x507 && sent[before].dlc==8);
+ assert(sent[before].data[4]==Ctrl_Mode && sent[before].data[7]==expected_flags);
+}
 int main(void) {
  CAN_TxScheduler_Init();
  uint8_t control[5]={2,0,0,1,0}, payload[8]={0}; CAN_TxMsg_t msg;
  full=1; assert(!CAN_Enqueue_Message(0x507,payload,8,0));
  assert(OID_Req_Actual_Speed(1)); assert(g_oid_drives[1].speed_query_queued==1);
  now_ms=10; assert(OID_Req_Actual_Speed(1));
- assert(CAN_TryGet_SpeedQuery(&msg) && msg.queued_at_ms==10 && msg.stdId==1);
+ assert(CAN_TryGet_SpeedQuery(&msg) && msg.queued_at_ms==10 && msg.ide==CAN_ID_STD && msg.id==1);
  assert(!CAN_TryGet_SpeedQuery(&msg));
  full=0; assert(CAN_Enqueue_Message(0x507,payload,8,0));
  assert(CAN_Enqueue_Telemetry_Message(0x50a,payload,8,0));
  assert(CAN_Enqueue_Control_Message(1,control,5,0)); assert(OID_Req_Actual_Speed(2));
  free_mailboxes=0;step();assert(attempts==0); /* no work popped while HAL busy */
- free_mailboxes=1;step();assert(sent[0].dlc==5 && sent[0].stdId==1);
- step();assert(sent[1].dlc==2 && sent[1].stdId==2);
- step();assert(sent[2].stdId==0x50a);step();assert(sent[3].stdId==0x507);
+ free_mailboxes=1;step();assert(sent[0].dlc==5 && sent[0].ide==CAN_ID_STD && sent[0].id==1);
+ step();assert(sent[1].dlc==2 && sent[1].ide==CAN_ID_STD && sent[1].id==2);
+ step();assert(sent[2].ide==CAN_ID_STD && sent[2].id==0x50a);step();assert(sent[3].ide==CAN_ID_STD && sent[3].id==0x507);
  assert(g_oid_drives[2].speed_mailbox_ok==1);
  assert(OID_Req_Actual_Speed(3));fail_send=1;step();assert(g_can_tx_mailbox_failures==1);
- assert(g_oid_drives[3].speed_mailbox_fail==1);fail_send=0;step();assert(sent[5].stdId==3);
+ assert(g_oid_drives[3].speed_mailbox_fail==1);fail_send=0;step();assert(sent[5].ide==CAN_ID_STD && sent[5].id==3);
  assert(CAN_Enqueue_Control_Message(1,control,5,0)); fail_send=1;inject_stop=1;step();fail_send=0;
  step();assert(sent[7].data[3]==0); /* failed old drive cannot overwrite a newer stop */
  now_ms=100;assert(OID_Req_Actual_Speed(4));now_ms=150;
@@ -107,6 +132,17 @@ int main(void) {
  assert(TelemetrySnapshot_ReadWheelDiagnostics(&diag) && diag.fault_events==1 && diag.fault_stale_mask==15);
  assert(diag.fault_age_ms[0]==151 && diag.fault_transport.mailbox_failures==2);
  TelemetrySnapshot_Update(&sources,602);TelemetrySnapshot_ReadWheelDiagnostics(&diag);assert(diag.fault_events==1);
+ /* E9 blade bits: enabled plus confirmed gear. Preserve the bag connection bit. */
+ g_app.is_bag_connected=1;
+ Ctrl_Mode=CONTROL_MODE_REMOTE;
+ check_blade_status(3,true,0x12);
+ check_blade_status(5,true,0x22);
+ check_blade_status(7,true,0x32);
+ check_blade_status(0,true,0x02);
+ check_blade_status(7,false,0x02);
+ Ctrl_Mode=CONTROL_MODE_API_RUN;g_app.knob_blade=2;
+ check_blade_status(0,true,0x22); /* API echoes the requested gear. */
+ puts("PASS CAN 0x507: remote blade low/medium/high/off, loss of permission and API echo");
  puts("PASS CAN pipeline: busy retention, control/query/telemetry priority, coalescing, failure retry, newer stop, expiry/wrap, actual OID ingress time, coherent wheels, 150/151ms fault capture");
 }
 '''
@@ -116,7 +152,7 @@ with tempfile.TemporaryDirectory(prefix='mower-can-pipeline-') as d:
  (d/'stm32f4xx_hal.h').write_text('#include <stdint.h>\n#define CAN_ID_STD 0U\n#define CAN_ID_EXT 4U\nuint32_t HAL_GetTick(void);\n')
  (d/'odrive_can.h').write_text((core/'Inc/odrive_can.h').read_text())
  (d/'oid_can.h').write_text((core/'Inc/oid_can.h').read_text())
- text=prefix+'\n'+convert+'\n'+wheel+'\n'+tests
+ text=prefix+'\n'+convert+'\n'+wheel+'\n'+send_core+'\n'+tests
  (d/'pipeline.c').write_text(text)
  subprocess.run(['cc','-std=c99','-Wall','-Wextra','-Werror','-Wno-unused-function','-fsanitize=address,undefined','-I'+str(d),'-I'+str(root/'control_chassis/host/fakes/can_tx'),'-I'+str(core/'Inc'),str(d/'pipeline.c'),str(core/'UserDev/can_tx_scheduler.c'),str(core/'UserDev/oid_can.c'),str(core/'UserApp/telemetry_snapshot.c'),'-o',str(d/'pipeline')],check=True)
  subprocess.run([str(d/'pipeline')],check=True)

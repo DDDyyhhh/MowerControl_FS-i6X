@@ -337,13 +337,13 @@ static void CAN_Process_Rx_Message(const CAN_RxMsg_t *msg)
 
     if (msg->ide == CAN_ID_EXT)
     {
-        Flipsky_CAN_ProcessRx(msg->extId, msg->data, msg->dlc);
+        Flipsky_CAN_ProcessRx(msg->id, msg->data, msg->dlc);
         return;
     }
 
     g_can_rx_std++;
 
-    if (msg->stdId == HOST_CMD_FRAME_ID)
+    if (msg->id == HOST_CMD_FRAME_ID)
     {
         g_can_rx_host_cmd++;
         if (msg->dlc < HOST_CMD_PAYLOAD_LEN)
@@ -352,13 +352,13 @@ static void CAN_Process_Rx_Message(const CAN_RxMsg_t *msg)
             return;
         }
 
-        chassis_control_parse_host_frame(msg->stdId, msg->data, msg->dlc, msg->rx_tick);
+        chassis_control_parse_host_frame(msg->id, msg->data, msg->dlc, msg->rx_tick);
         return;
     }
 
 #if MOTOR_DRIVER_USED == DRIVER_TYPE_ODRIVE
-    uint8_t node_id = msg->stdId >> 5;
-    uint8_t cmd_id = msg->stdId & 0x1F;
+    uint8_t node_id = msg->id >> 5;
+    uint8_t cmd_id = msg->id & 0x1F;
 
     if (node_id >= ODRIVE_MAX_MOTORS)
     {
@@ -418,9 +418,9 @@ static void CAN_Process_Rx_Message(const CAN_RxMsg_t *msg)
         break;
     }
 #elif MOTOR_DRIVER_USED == DRIVER_TYPE_MSSD
-    MSSD_Parse_Rx_Message(msg->stdId, (uint8_t *)msg->data, msg->dlc);
+    MSSD_Parse_Rx_Message(msg->id, (uint8_t *)msg->data, msg->dlc);
 #elif MOTOR_DRIVER_USED == DRIVER_TYPE_OID
-    OID_Parse_Rx_MessageAt(msg->stdId, (uint8_t *)msg->data, msg->dlc, msg->rx_tick);
+    OID_Parse_Rx_MessageAt(msg->id, (uint8_t *)msg->data, msg->dlc, msg->rx_tick);
 #endif
 }
 
@@ -453,8 +453,7 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
 
     CAN_RxMsg_t msg;
     msg.rx_tick = HAL_GetTick();
-    msg.stdId = (RxHeader.IDE == CAN_ID_EXT) ? 0U : RxHeader.StdId;
-    msg.extId = (RxHeader.IDE == CAN_ID_EXT) ? RxHeader.ExtId : 0U;
+    msg.id = (RxHeader.IDE == CAN_ID_EXT) ? RxHeader.ExtId : RxHeader.StdId;
     msg.dlc = RxHeader.DLC;
     msg.rtr = RxHeader.RTR;
     msg.ide = RxHeader.IDE;

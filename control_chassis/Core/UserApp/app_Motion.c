@@ -86,6 +86,9 @@ static void ApplyControlSourceActuators(void);
 #if (VEHICLE_ESTOP_ENABLED != 0) && (VEHICLE_ESTOP_ENABLED != 1)
 #error "VEHICLE_ESTOP_ENABLED must be 0 or 1"
 #endif
+#if MOWER_BLADE_OK_ENABLED && !VEHICLE_ESTOP_ENABLED && !MOWER_NAV_TEST_ESTOP_BYPASS
+#error "Production firmware requires PD1 emergency stop. Set VEHICLE_ESTOP_ENABLED=1."
+#endif
 
 static bool VehicleEmergencyActive(void)
 {
@@ -188,6 +191,9 @@ void StartTask_Motion(void *argument)
 
   // 分频计数器
   uint8_t control_divider = 0;
+#if MOTOR_DRIVER_USED == DRIVER_TYPE_OID
+  uint8_t oid_hb_cycle = 0;
+#endif
 
   // 旋钮状态记录
 #if !MOWER_CH8_CONTROL_ENABLED
@@ -203,21 +209,6 @@ void StartTask_Motion(void *argument)
     // === 1. 绝对延时 (确保严格 10ms 周期) ===
     vTaskDelayUntil(&xLastWakeTime, xFrequency);
     uint32_t motion_start_ms = HAL_GetTick();
-
-
-#if MOTOR_DRIVER_USED == DRIVER_TYPE_OID
-    {
-      static uint32_t last_oid_heartbeat = 0;
-      if (HAL_GetTick() - last_oid_heartbeat >= 100)
-      {
-        last_oid_heartbeat = HAL_GetTick();
-        OID_Heartbeat(OID_NODE_FL);
-        OID_Heartbeat(OID_NODE_FR);
-        OID_Heartbeat(OID_NODE_RL);
-        OID_Heartbeat(OID_NODE_RR);
-      }
-    }
-#endif
 
     // === 2. 安全检测 (最高优先级) ===
     /* Record each physical cause even if another cause has already latched. */
@@ -354,10 +345,27 @@ void StartTask_Motion(void *argument)
     control_divider++;
 #if MOTOR_DRIVER_USED == DRIVER_TYPE_OID
     chassis_control_poll_oid_actual_speed(control_divider);
+    /* Stagger OID heartbeats (100 ms per node) across slots 1..4 on opposite
+     * nodes from that slot's speed query, avoiding same-ID TX/RX collisions
+     * and keeping slot 5 dedicated to wheel velocity commands. */
+    if (oid_hb_cycle == 0U)
+    {
+      switch (control_divider)
+      {
+      case 1: OID_Heartbeat(OID_NODE_RL); break;
+      case 2: OID_Heartbeat(OID_NODE_RR); break;
+      case 3: OID_Heartbeat(OID_NODE_FL); break;
+      case 4: OID_Heartbeat(OID_NODE_FR); break;
+      default: break;
+      }
+    }
 #endif
     if (control_divider >= 5)
     {
       control_divider = 0;
+#if MOTOR_DRIVER_USED == DRIVER_TYPE_OID
+      oid_hb_cycle ^= 1U;
+#endif
 
       // ============================================================
       //      <<<--- A. 读取输入与操作模式通道映射 --->>>

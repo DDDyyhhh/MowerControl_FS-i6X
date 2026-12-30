@@ -1,9 +1,11 @@
 # RK3588 与 STM32 CAN 协议手册
 
-版本：V1.2（正式 MOWER_BLADE_OK / CH8，双端0x37）  
+版本：V1.2（正式 MOWER_BLADE_OK / CH8）  
 日期：2026-11-16  
 适用下位机：STM32F407 线控底盘控制板  
 适用电机驱动：OID  运行模式：经典 CAN
+
+当前底盘与遥控器配套使用[双端协议 0x39](../docs/protocols/ultrasonic-control-v39.md)。
 
 ## 1. 文档范围
 

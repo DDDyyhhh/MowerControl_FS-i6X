@@ -72,13 +72,6 @@
 /* USER CODE BEGIN Variables */
 
 /* USER CODE END Variables */
-/* Definitions for defaultTask */
-osThreadId_t defaultTaskHandle;
-const osThreadAttr_t defaultTask_attributes = {
-  .name = "defaultTask",
-  .stack_size = 128 * 4,
-  .priority = (osPriority_t) osPriorityNormal,
-};
 /* Definitions for Task_Motion */
 osThreadId_t Task_MotionHandle;
 const osThreadAttr_t Task_Motion_attributes = {
@@ -107,6 +100,7 @@ const osThreadAttr_t Task_Report_attributes = {
   .stack_size = 512 * 4,
   .priority = (osPriority_t) osPriorityLow,
 };
+#if REMOTE_BACKEND_A28_E34
 /* Definitions for Task_WirelessTx */
 osThreadId_t Task_WirelessTxHandle;
 const osThreadAttr_t Task_WirelessTx_attributes = {
@@ -114,6 +108,7 @@ const osThreadAttr_t Task_WirelessTx_attributes = {
   .stack_size = 256 * 4,
   .priority = (osPriority_t) osPriorityAboveNormal,
 };
+#endif
 
 osThreadId_t Task_CANTXHandle;
 const osThreadAttr_t Task_CANTX_attributes = {
@@ -132,26 +127,25 @@ osMessageQueueId_t Queue_RxDataHandle;
 const osMessageQueueAttr_t Queue_RxData_attributes = {
   .name = "Queue_RxData"
 };
+#if REMOTE_BACKEND_A28_E34
 /* Definitions for Queue_TxDataWireless */
 osMessageQueueId_t Queue_TxDataWirelessHandle;
 const osMessageQueueAttr_t Queue_TxDataWireless_attributes = {
   .name = "Queue_TxDataWireless"
 };
+#endif
 /* Definitions for Queue_SR04Data */
 osMessageQueueId_t Queue_SR04DataHandle;
 const osMessageQueueAttr_t Queue_SR04Data_attributes = {
   .name = "Queue_SR04Data"
 };
-/* Definitions for myMutex_Serial */
-osMutexId_t myMutex_SerialHandle;
-const osMutexAttr_t myMutex_Serial_attributes = {
-  .name = "myMutex_Serial"
-};
+#if REMOTE_BACKEND_A28_E34
 /* Definitions for Sem_TxCompleteWireless */
 osSemaphoreId_t Sem_TxCompleteWirelessHandle;
 const osSemaphoreAttr_t Sem_TxCompleteWireless_attributes = {
   .name = "Sem_TxCompleteWireless"
 };
+#endif
 /* Definitions for Sem_RS485_Rx */
 osSemaphoreId_t Sem_RS485_RxHandle;
 const osSemaphoreAttr_t Sem_RS485_Rx_attributes = {
@@ -173,12 +167,13 @@ const osMessageQueueAttr_t Queue_CanRx_attributes = { .name = "Queue_CanRx" };
 
 /* USER CODE END FunctionPrototypes */
 
-void StartDefaultTask(void *argument);
 void StartTask_Motion(void *argument);
 void StartTask_Comm(void *argument);
 void StartTask_BMS_Sensor(void *argument);
 void StartTask_Report(void *argument);
+#if REMOTE_BACKEND_A28_E34
 void StartTask_WirelessTx(void *argument);
+#endif
 void StartTask_CANTx(void *argument);
 void StartTask_CANRx(void *argument);
 void MX_FREERTOS_Init(void); /* (MISRA C 2004 rule 8.1) */
@@ -192,17 +187,15 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE BEGIN Init */
 
   /* USER CODE END Init */
-  /* Create the mutex(es) */
-  /* creation of myMutex_Serial */
-  myMutex_SerialHandle = osMutexNew(&myMutex_Serial_attributes);
-
   /* USER CODE BEGIN RTOS_MUTEX */
   /* add mutexes, ... */
   /* USER CODE END RTOS_MUTEX */
 
   /* Create the semaphores(s) */
+#if REMOTE_BACKEND_A28_E34
   /* creation of Sem_TxCompleteWireless */
   Sem_TxCompleteWirelessHandle = osSemaphoreNew(1, 1, &Sem_TxCompleteWireless_attributes);
+#endif
 
   /* creation of Sem_RS485_Rx */
   Sem_RS485_RxHandle = osSemaphoreNew(1, 1, &Sem_RS485_Rx_attributes);
@@ -222,11 +215,13 @@ void MX_FREERTOS_Init(void) {
   /* creation of Queue_RxData */
   Queue_RxDataHandle = osMessageQueueNew (16, sizeof(RemoteRxMsg_t), &Queue_RxData_attributes);
 
+#if REMOTE_BACKEND_A28_E34
   /* creation of Queue_TxDataWireless */
-  Queue_TxDataWirelessHandle = osMessageQueueNew (16, 140, &Queue_TxDataWireless_attributes);
+  Queue_TxDataWirelessHandle = osMessageQueueNew(16, sizeof(UartTxMsg_t), &Queue_TxDataWireless_attributes);
+#endif
 
   /* creation of Queue_SR04Data */
-  Queue_SR04DataHandle = osMessageQueueNew (4, 68, &Queue_SR04Data_attributes);
+  Queue_SR04DataHandle = osMessageQueueNew(4, sizeof(UartRxMsg_t), &Queue_SR04Data_attributes);
 
   Queue_CanTxHandle = osMessageQueueNew(256, sizeof(CAN_TxMsg_t), &Queue_CanTx_attributes);
   Queue_CanRxHandle = osMessageQueueNew(128, sizeof(CAN_RxMsg_t), &Queue_CanRx_attributes);
@@ -236,9 +231,6 @@ void MX_FREERTOS_Init(void) {
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
-  /* creation of defaultTask */
-  defaultTaskHandle = osThreadNew(StartDefaultTask, NULL, &defaultTask_attributes);
-
   /* creation of Task_Motion */
   Task_MotionHandle = osThreadNew(StartTask_Motion, NULL, &Task_Motion_attributes);
 
@@ -251,8 +243,10 @@ void MX_FREERTOS_Init(void) {
   /* creation of Task_Report */
   Task_ReportHandle = osThreadNew(StartTask_Report, NULL, &Task_Report_attributes);
 
+#if REMOTE_BACKEND_A28_E34
   /* creation of Task_WirelessTx */
   Task_WirelessTxHandle = osThreadNew(StartTask_WirelessTx, NULL, &Task_WirelessTx_attributes);
+#endif
 
   /* creation of Task_CANTX */
   Task_CANTXHandle = osThreadNew(StartTask_CANTx, NULL, &Task_CANTX_attributes);
@@ -268,24 +262,6 @@ void MX_FREERTOS_Init(void) {
   /* add events, ... */
   /* USER CODE END RTOS_EVENTS */
 
-}
-
-/* USER CODE BEGIN Header_StartDefaultTask */
-/**
- * @brief  Function implementing the defaultTask thread.
- * @param  argument: Not used
- * @retval None
- */
-/* USER CODE END Header_StartDefaultTask */
-void StartDefaultTask(void *argument)
-{
-  /* USER CODE BEGIN StartDefaultTask */
-  /* Infinite loop */
-  for (;;)
-  {
-    osDelay(1);
-  }
-  /* USER CODE END StartDefaultTask */
 }
 
 /* Private application code --------------------------------------------------*/

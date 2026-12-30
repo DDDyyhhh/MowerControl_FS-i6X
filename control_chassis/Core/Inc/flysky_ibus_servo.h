@@ -51,6 +51,7 @@ typedef struct
     uint8_t timed_out;
     uint8_t ch5_position;
     uint8_t control_source_position;
+    int8_t throttle_direction;
     bool ch5_baseline_valid;
     uint32_t stability_started_ms;
     uint32_t crc_errors;

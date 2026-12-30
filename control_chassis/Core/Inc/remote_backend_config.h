@@ -92,6 +92,7 @@
 #define REMOTE_BLADE_HEIGHT_T3_US          1600U
 #define REMOTE_BLADE_HEIGHT_T4_US          1800U
 #define REMOTE_BLADE_HEIGHT_HYSTERESIS_US  25U
+#define REMOTE_THROTTLE_RELEASE_HYSTERESIS_US 25U
 #define REMOTE_IBUS_CHANNEL_INDEX(channel_number) ((uint8_t)((channel_number) - 1U))
 
 typedef struct

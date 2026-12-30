@@ -60,7 +60,7 @@
 #endif
 /* Wire sign only: callers keep using positive ERPM as "run" intent. */
 #ifndef BLADE_FTESC_ERPM_DIRECTION
-#define BLADE_FTESC_ERPM_DIRECTION  (1)
+#define BLADE_FTESC_ERPM_DIRECTION  (-1)
 #endif
 #if (BLADE_FTESC_ERPM_DIRECTION != 1) && (BLADE_FTESC_ERPM_DIRECTION != -1)
 #error "BLADE_FTESC_ERPM_DIRECTION must be 1 or -1"

@@ -103,11 +103,17 @@ extern uint8_t telemetryState;
 #define TELEMETRY_OUTPUT_BUFFER_SIZE   24 // 64, used only for CRSF_FRAMETYPE_PARAMETER_WRITE, 8 overhead, rest is payload
 #define TELEMETRY_AVERAGE_COUNT        3
 
-#if defined(CROSSFIRE) || defined(MULTIMODULE) || defined(AFHDS2A)
+#if defined(PCBI6X) && defined(CROSSFIRE) && !defined(MULTIMODULE)
+#define TELEMETRY_RX_PACKET_SIZE       CROSSFIRE_MAX_FRAME_LEN
+#elif defined(CROSSFIRE) || defined(MULTIMODULE) || defined(AFHDS2A)
 #define TELEMETRY_RX_PACKET_SIZE       128
 // multi module Spektrum telemetry is 18 bytes, FlySky is 37 bytes
 #else
 #define TELEMETRY_RX_PACKET_SIZE       19  // 9 bytes (full packet), worst case 18 bytes with byte-stuffing (+1)
+#endif
+
+#if defined(AFHDS2A)
+static_assert(TELEMETRY_RX_PACKET_SIZE >= AFHDS2A_RXPACKET_SIZE, "Telemetry buffer must fit a FlySky packet");
 #endif
 
 extern uint8_t telemetryRxBuffer[TELEMETRY_RX_PACKET_SIZE];

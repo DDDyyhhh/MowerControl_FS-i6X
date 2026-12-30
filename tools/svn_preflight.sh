@@ -39,13 +39,13 @@ echo ""
 # ---------------------------------------------------------------------------
 # Check 1: svn status & conflict detection
 # ---------------------------------------------------------------------------
-info "[1/5] Checking SVN Working Copy Status..."
+info "[1/6] Checking SVN Working Copy Status..."
 if ! command -v svn >/dev/null 2>&1; then
     fail "svn command not available!"
     exit 1
 fi
 
-SVN_STATUS=$(svn status || true)
+SVN_STATUS=$(svn status)
 # Match actual conflicts in column 1 (content), column 2 (properties), or column 7 (tree)
 CONFLICT_FILES=$(echo "$SVN_STATUS" | grep -E '^C|^.C|^.{6}C' || true)
 if [[ -n "$CONFLICT_FILES" ]]; then
@@ -64,7 +64,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # Check 2: Temporary & Build Artifacts
 # ---------------------------------------------------------------------------
-info "[2/5] Checking for Temporary and Build Artifacts..."
+info "[2/6] Checking for Temporary and Build Artifacts..."
 ARTIFACT_PATTERNS='(\.o$|\.d$|\.axf$|\.elf$|\.htm$|\.lnp$|\.sct$|\.map\.old$|\.map\.view$|\.bak$|\.crf$|\.stackdump$|build\.log$|\.lock$|/build/mssd_|/build/ticket06-)'
 
 DIRTY_ARTIFACTS=$(echo "$SVN_STATUS" | grep -E "$ARTIFACT_PATTERNS" || true)
@@ -84,7 +84,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # Check 3: CRLF/LF Large-scale Line Ending Shifts
 # ---------------------------------------------------------------------------
-info "[3/5] Checking Line Ending (CRLF/LF) Shifts in Modified Text Files..."
+info "[3/6] Checking Line Ending (CRLF/LF) Shifts in Modified Text Files..."
 CRLF_SHIFT_DETECTED=0
 
 # Read one path per line so file names containing spaces stay intact.
@@ -119,7 +119,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # Check 4: High-Risk Core Architecture Files Modification
 # ---------------------------------------------------------------------------
-info "[4/5] Inspecting Modifications to High-Risk Architecture Files..."
+info "[4/6] Inspecting Modifications to High-Risk Architecture Files..."
 HIGH_RISK_PATTERNS='(Core/Src/main\.c$|Core/Src/freertos\.c$|Core/Src/stm32f4xx_it\.c$|\.ioc$|\.uvprojx$|\.ld$)'
 HIGH_RISK_CHANGES=$(echo "$SVN_STATUS" | grep -E '^[MAD]' | grep -E "$HIGH_RISK_PATTERNS" || true)
 
@@ -136,7 +136,7 @@ echo ""
 # ---------------------------------------------------------------------------
 # Check 5: Production .c Manifest Completeness (CMake & Keil)
 # ---------------------------------------------------------------------------
-info "[5/5] Verifying Production .c Integration in CMake, Keil and EIDE Manifests..."
+info "[5/6] Verifying Production .c Integration in CMake, Keil and EIDE Manifests..."
 CMAKE_LIST="control_chassis/CMakeLists.txt"
 KEIL_UVPROJX="control_chassis/MDK-ARM/concrol.uvprojx"
 EIDE_YML="control_chassis/Eide/.eide/eide.yml"
@@ -178,6 +178,48 @@ else
     if [[ $MISSING_MANIFEST_COUNT -eq 0 ]]; then
         pass "All production .c files are properly registered in the CMake, Keil and EIDE manifests."
     fi
+fi
+echo ""
+
+# ---------------------------------------------------------------------------
+# Check 6: Build and regression scripts must survive a fresh checkout
+# ---------------------------------------------------------------------------
+info "[6/6] Checking SVN coverage of build and regression scripts..."
+if python3 - <<'PY'
+from pathlib import Path
+import re
+import subprocess
+import xml.etree.ElementTree as ET
+
+entries = ["tools/build_blade_ok.sh", "tools/build_mower_user_ui.sh",
+           "tools/verify.sh", "tools/verify_blade_ok_host.sh"]
+required = set(entries)
+for script in entries:
+    if Path(script).is_file():
+        required.update(re.findall(r"tools/[\w.-]+\.(?:py|sh)\b", Path(script).read_text()))
+
+# These imports and computed paths do not appear as literal tools/ paths in the shell.
+required.update({
+    "tools/_harness_util.py", "tools/firmware_perf.py", "tools/read_remote_stop_diag.py",
+    "tools/test_imu_fault.py", "tools/test_imu_runtime.py", "tools/test_imu_spi_deadline.py",
+    "experiments/ticket03/check_vectors.py",
+})
+status = subprocess.check_output([
+    "svn", "status", "--xml", "--verbose", "--no-ignore", "--depth", "empty", *sorted(required)
+])
+tracked = {
+    entry.get("path") for entry in ET.fromstring(status).iter("entry")
+    if entry.find("wc-status").get("item") in {"normal", "modified", "added", "replaced"}
+}
+missing = [path for path in sorted(required) if path not in tracked or not Path(path).is_file()]
+if missing:
+    raise SystemExit("请恢复缺失的构建脚本，或在提交前将未跟踪的依赖纳入 SVN：\n  " + "\n  ".join(missing))
+PY
+then
+    pass "All required build and regression scripts are versioned."
+else
+    fail "Build and regression script check failed."
+    FATAL_ERRORS=$((FATAL_ERRORS + 1))
 fi
 echo ""
 

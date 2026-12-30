@@ -285,47 +285,53 @@ void drawReceiverVoltage()
 }
 #endif
 #if defined(PCBI6X) && defined(PCBI6X_MOWER_UI_SHELL)
-// The eight existing SENS measurements are addressed by their published
-// FlySky sensor type, not their user-editable display label or discovery order.
-// GCC15 Thumb/LTO may reuse a call-clobbered output pointer across this call.
-// Keep the full AAPCS boundary for this telemetry accessor.
+static void mowerReadSensors(MowerUiSnapshot &snapshot)
+{
+  if (!TELEMETRY_STREAMING()) return;
+
+  uint16_t seen = 0;
+  for (uint8_t i = 0; i < MAX_TELEMETRY_SENSORS; ++i) {
+    TelemetryItem &item = telemetryItems[i];
+    if (!item.isAvailable() || item.isOld()) continue;
+    const TelemetrySensor &sensor = g_model.telemetrySensors[i];
+    const int32_t value = item.value;
+    if (sensor.type != TELEM_TYPE_CUSTOM || value < 0 || value > UINT16_MAX) continue;
+
+    MowerUiField field;
+    uint16_t *output;
+    uint16_t maximum = UINT16_MAX;
+    switch (sensor.id) {
+      case 0x03: field = MOWER_UI_VOLTAGE; output = &snapshot.voltage_centivolts; break;
+      case 0x06: field = MOWER_UI_SOC; output = &snapshot.soc_percent; maximum = 100; break;
+      case 0x13: field = MOWER_UI_WALK_ACTUAL; output = &snapshot.walk_actual_cms; break;
+      case 0x02: field = MOWER_UI_BLADE_RPM; output = &snapshot.blade_actual_rpm; break;
+      case 0x16: field = MOWER_UI_WORK_MODE; output = &snapshot.work_mode; maximum = 4; break;
+      case 0x15: field = MOWER_UI_RUN_PERMISSION; output = &snapshot.run_permission; maximum = 1; break;
+      case 0xE0: field = MOWER_UI_FAULT; output = &snapshot.fault_bits; break;
+      default: continue;
+    }
+    if ((seen & field) || value > maximum) {
+      *output = 0;
+      snapshot.valid &= ~field;
+    }
+    else {
+      *output = value;
+      snapshot.valid |= field;
+    }
+    seen |= field;
+  }
+}
+
 #if defined(__arm__) && defined(__GNUC__)
 __attribute__((noipa))
 #endif
-static int32_t mowerSensor(uint16_t id)
-{
-  if (!TELEMETRY_STREAMING())
-    return -1;
-  int32_t value = -1;
-  for (uint8_t i = 0; i < MAX_TELEMETRY_SENSORS; ++i) {
-    const TelemetrySensor &sensor = g_model.telemetrySensors[i];
-    TelemetryItem &item = telemetryItems[i];
-    if (sensor.type == TELEM_TYPE_CUSTOM && sensor.id == id &&
-        item.isAvailable() && !item.isOld() &&
-        item.value >= 0 && item.value <= 65535) {
-      if (value >= 0)
-        return -1; // Ambiguous live ID; zero remains a legitimate reading.
-      value = item.value;
-    }
-  }
-  return value;
-}
-
 void mowerUiReadLive(MowerUiSnapshot &snapshot)
 {
   memset(&snapshot, 0, sizeof(snapshot));
   snapshot.bag_command = mowerUiBagCommand(channelOutputs[5] / 2 + PPM_CH_CENTER(5));
   snapshot.radio_battery_100mv = g_vbat100mV;
   snapshot.radio_quality = TELEMETRY_RSSI();
-  int32_t value;
-  if ((value = mowerSensor(0x03)) >= 0) {
-    snapshot.voltage_centivolts = value;
-    snapshot.valid |= MOWER_UI_VOLTAGE;
-  }
-  if ((value = mowerSensor(0x06)) >= 0 && value <= 100) {
-    snapshot.soc_percent = value;
-    snapshot.valid |= MOWER_UI_SOC;
-  }
+  mowerReadSensors(snapshot);
 #if defined(PCBI6X_MOWER_BLADE_OK)
   if (TELEMETRY_STREAMING() && exp3_board_battery(
       static_cast<uint32_t>(get_tmr10ms())*10U, &snapshot.battery_min_mv, &snapshot.battery_reasons)) {
@@ -333,26 +339,6 @@ void mowerUiReadLive(MowerUiSnapshot &snapshot)
     if (snapshot.battery_min_mv > 0U) snapshot.valid |= MOWER_UI_BATTERY_MIN;
   }
 #endif
-  if ((value = mowerSensor(0x13)) >= 0) {
-    snapshot.walk_actual_cms = value;
-    snapshot.valid |= MOWER_UI_WALK_ACTUAL;
-  }
-  if ((value = mowerSensor(0x02)) >= 0) {
-    snapshot.blade_actual_rpm = value;
-    snapshot.valid |= MOWER_UI_BLADE_RPM;
-  }
-  if ((value = mowerSensor(0x16)) >= 0 && value <= 4) {
-    snapshot.work_mode = value;
-    snapshot.valid |= MOWER_UI_WORK_MODE;
-  }
-  if ((value = mowerSensor(0x15)) >= 0 && value <= 1) {
-    snapshot.run_permission = value;
-    snapshot.valid |= MOWER_UI_RUN_PERMISSION;
-  }
-  if ((value = mowerSensor(0xE0)) >= 0) {
-    snapshot.fault_bits = value;
-    snapshot.valid |= MOWER_UI_FAULT;
-  }
   // The chassis transmits zero for an unavailable source. Fresh RF packets
   // alone must not turn missing BMS/encoder/blade feedback into a real zero.
   const bool faultKnown = (snapshot.valid & MOWER_UI_FAULT) != 0;

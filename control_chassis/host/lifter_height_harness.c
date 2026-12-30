@@ -339,6 +339,25 @@ static void TestPermissionRevokesPendingAndRunning(void)
     puts("[PASS] Height permission stops PWM, clears pending/homing requests and requires a fresh target");
 }
 
+static void TestLockAfterSettlingPreservesHeight(void)
+{
+    Reset(8.0f, true, 0);
+    Lifter_SetTargetLevel(2); Tick(0); Tick(2800);
+    assert(lift_speed == 0.0f && Lifter_GetCurrentHeight_cm() == 4.0f);
+    Tick(3800);
+    Lifter_SetHeightPermission(false); Tick(3820);
+    Tick(12799); assert(!flash_saves);
+    Tick(12800); Tick(20000);
+    assert(flash_saves == 1 && flash_height == 4.0f);
+    assert(lift_speed == 0.0f && lift_starts == 1);
+
+    Reset(flash_height, true, 0); Tick(0);
+    assert(Lifter_GetCurrentHeight_cm() == 4.0f && lift_speed == 0.0f);
+    Lifter_SetTargetLevel(3); Tick(20);
+    assert(lift_speed == -50.0f); /* From 4 cm to 6 cm must go up. */
+    puts("[PASS] Lock after settling preserves the delayed save and direction after reboot");
+}
+
 int main(void)
 {
     saved_magic = APP_SETTINGS_LEGACY_MAGIC;
@@ -362,6 +381,7 @@ int main(void)
     TestInterruptStopAndTimeBoundaries();
     TestBagUnaffected();
     TestPermissionRevokesPendingAndRunning();
+    TestLockAfterSettlingPreservesHeight();
     puts("[PASS] Production lifter height regression");
     return 0;
 }

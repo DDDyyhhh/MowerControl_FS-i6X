@@ -3,6 +3,7 @@ set -euo pipefail
 # LeakSanitizer cannot attach inside the desktop ptrace sandbox; ASan/UBSan stay enabled.
 export ASAN_OPTIONS="${ASAN_OPTIONS:-detect_leaks=0}"
 root=$(cd "$(dirname "$0")/.." && pwd)
+python3 "$root/tools/test_protocol_docs.py"
 work=$(mktemp -d /tmp/blade-ok-host.XXXXXX)
 trap 'rm -rf "$work"' EXIT
 cat > "$work/main.h" <<'FAKE'

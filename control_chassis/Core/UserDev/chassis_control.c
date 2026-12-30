@@ -56,6 +56,42 @@ extern volatile ODrive_Data_t g_odrive_motors[ODRIVE_MAX_MOTORS];
 uint16_t mapped_throttle = 2048;
 uint16_t mapped_steering = 2048;
 
+/* Manual velocity ramp (20 Hz Control_Update): smooths normal start/stop
+ * transitions without delaying emergency/safety/ownership stops. */
+#define CHASSIS_RC_VX_ACCEL_STEP_MPS     0.15f
+#define CHASSIS_RC_VX_DECEL_STEP_MPS     0.25f
+#define CHASSIS_RC_OMEGA_ACCEL_STEP_RPS  0.30f
+#define CHASSIS_RC_OMEGA_DECEL_STEP_RPS  0.50f
+/* Moving skid-steer arc gain: keep outer wheels at commanded travel speed and
+ * slow inner wheels smoothly down to +15% at full steering (never reversing,
+ * turning radius ~0.43 m outside the inner wheel line) so ground turns work
+ * reliably without snapping into an in-place U-turn. */
+#define CHASSIS_RC_ARC_INNER_GAIN        0.85f
+#define CHASSIS_RC_ARC_INNER_GAIN_LAWN   0.85f
+static float g_rc_ramped_vx = 0.0f;
+static float g_rc_ramped_omega = 0.0f;
+
+static float chassis_ramp_axis(float current, float target,
+                               float accel_step, float decel_step)
+{
+    bool toward_zero = (target == 0.0f) ||
+                       ((current > 0.0f) && (target < current)) ||
+                       ((current < 0.0f) && (target > current));
+    float step = toward_zero ? decel_step : accel_step;
+
+    if (current < target)
+    {
+        current += step;
+        if (current > target) current = target;
+    }
+    else if (current > target)
+    {
+        current -= step;
+        if (current < target) current = target;
+    }
+    return current;
+}
+
 #if !MOWER_CH8_CONTROL_ENABLED
 /* Leaving API control always re-locks the chassis: the operator must unlock
  * again with the remote before any further motion. */
@@ -416,6 +452,8 @@ bool chassis_control_read_wheel_feedback(ChassisWheelFeedback_t wheels[4])
  */
 void chassis_stop(void)
 {
+    g_rc_ramped_vx = 0.0f;
+    g_rc_ramped_omega = 0.0f;
 #if MOTOR_DRIVER_USED == DRIVER_TYPE_ODRIVE
     Send_Motor_speed(1, 0.0f, 0.0f, 0);
     Send_Motor_speed(2, 0.0f, 0.0f, 0);
@@ -608,33 +646,139 @@ void set_chassis_rc_control(uint16_t ly, uint16_t rx)
     float omega_pivot = turn_in_dir * g_app.speed * g_app.turn_speed;
     float omega = omega_pivot;
 
-    // 6. 方案 B: 自转到行进转弯的平滑混合 (Differential Blending)
-    // 当存在前后油门时，内侧轮如果反转会造成严重顿挫与刨地。
-    // 在 0 ~ BLEND_THRESHOLD (25% 油门行程) 过渡带内，动态限制角速度上限，
-    // 使得行进转弯以内侧轮平滑减速画弧为主，平滑过渡消除过零点反转卡顿。
+    // 6. 方案 B: 四轮差速行进转弯混合 (外轮保速、内轮平滑减速至 15%，不反转)
+    // 原地自转保持温和的 omega_pivot；行进转弯时按转向幅度降低内侧轮速，
+    // 兼顾落地转向力矩与柔和弧线手感，防止满打方向变成原地掉头。
     float abs_forward = fabsf(forward_in);
+    float abs_turn = fabsf(turn_in_dir);
     const float BLEND_THRESHOLD = 0.25f;
     float R = TRACK_WIDTH / 2.0f; // 半轮距 0.32m
 
-    if ((abs_forward > 0.0001f) && (fabsf(turn_in_dir) > 0.0001f))
+    if ((abs_forward > 0.0001f) && (abs_turn > 0.0001f))
     {
-        // 混合权重 alpha: 0.0 (纯原地自转) -> 1.0 (完全行进转弯)
         float alpha = (abs_forward < BLEND_THRESHOLD) ? (abs_forward / BLEND_THRESHOLD) : 1.0f;
+        float inner_gain = 0.85f;
+        float v_outer = vx;
+        float v_inner = vx * (1.0f - inner_gain * abs_turn);
+        float vx_arc = 0.5f * (v_outer + v_inner);
+        float sign_omega = (turn_in_dir > 0.0f) ? 1.0f : -1.0f;
+        float omega_arc = sign_omega * (fabsf(vx) * inner_gain * abs_turn) / (2.0f * R);
 
-        // 行进转弯时内侧轮不反转的最大角速度: omega <= |vx| / R
-        float max_omega_arc = fabsf(vx) / R;
-
-        // 随 alpha 平滑过渡的动态角速度上限
-        float max_allowed_omega = (1.0f - alpha) * fabsf(omega_pivot) + alpha * max_omega_arc;
-
-        if (fabsf(omega) > max_allowed_omega)
-        {
-            float sign_omega = (omega > 0.0f) ? 1.0f : -1.0f;
-            omega = sign_omega * max_allowed_omega;
-        }
+        vx = (1.0f - alpha) * vx + alpha * vx_arc;
+        omega = (1.0f - alpha) * omega_pivot + alpha * omega_arc;
     }
 
     set_chassis_velocity(EXECUTION_OWNER_MANUAL_REMOTE, vx, vy, omega);
+}
+
+static void chassis_apply_rc_control_ramped(uint16_t ly, uint16_t rx)
+{
+    float raw_forward = ((float)ly - 2048.0f) / 2048.0f;
+    float raw_turn = ((float)2048 - (float)rx) / 2048.0f;
+
+    float forward_in = 0.0f;
+    float abs_forward_raw = fabsf(raw_forward);
+    if (abs_forward_raw > RC_DEADZONE)
+    {
+        float sign_f = (raw_forward > 0.0f) ? 1.0f : -1.0f;
+        forward_in = sign_f * ((abs_forward_raw - RC_DEADZONE) / (1.0f - RC_DEADZONE));
+        if (forward_in > 1.0f) forward_in = 1.0f;
+        if (forward_in < -1.0f) forward_in = -1.0f;
+    }
+#if REMOTE_BACKEND_FLYSKY_IBUS
+    if (ly == 4095U) forward_in = 1.0f;
+#endif
+
+    float turn_in = 0.0f;
+    float abs_turn_raw = fabsf(raw_turn);
+    if (abs_turn_raw > RC_DEADZONE)
+    {
+        float sign_t = (raw_turn > 0.0f) ? 1.0f : -1.0f;
+        turn_in = sign_t * ((abs_turn_raw - RC_DEADZONE) / (1.0f - RC_DEADZONE));
+        if (turn_in > 1.0f) turn_in = 1.0f;
+        if (turn_in < -1.0f) turn_in = -1.0f;
+    }
+
+#if MOWER_BLADE_OK_ENABLED && REMOTE_BACKEND_FLYSKY_IBUS
+    if (g_app.cfg_ultrasonic_en) {
+        const bool front_near = g_app.d2 <= MOWER_ULTRASONIC_ESCAPE_CM ||
+                                g_app.d3 <= MOWER_ULTRASONIC_ESCAPE_CM;
+        const bool side_near = g_app.d1 <= MOWER_ULTRASONIC_ESCAPE_CM ||
+                               g_app.d4 <= MOWER_ULTRASONIC_ESCAPE_CM;
+        if (front_near || side_near) {
+            float vx = 0.0f;
+            if (forward_in < 0.0f || (!front_near && forward_in > 0.0f)) {
+                float speed = RemoteBackend_ApplyReverseSpeed(g_app.user_set_speed,
+                                                               forward_in < 0.0f);
+                if (speed > MOWER_ULTRASONIC_ESCAPE_MPS)
+                    speed = MOWER_ULTRASONIC_ESCAPE_MPS;
+                vx = forward_in * speed;
+            }
+            g_rc_ramped_vx = vx;
+            g_rc_ramped_omega = 0.0f;
+            set_chassis_velocity(EXECUTION_OWNER_MANUAL_REMOTE, vx, 0.0f, 0.0f);
+            return;
+        }
+    }
+#endif
+
+    if (g_app.cfg_lawn_protect_en == 1 && forward_in == 0.0f)
+    {
+        turn_in = 0.0f;
+    }
+
+#if REMOTE_BACKEND_A28_E34
+    float reverse_factor = 1.0f;
+#endif
+    float turn_in_dir = turn_in;
+    if (forward_in < 0.0f)
+    {
+#if REMOTE_BACKEND_A28_E34
+        if (g_app.cfg_reverse_limit_en == 1)
+        {
+            reverse_factor = 0.8f;
+        }
+#endif
+        turn_in_dir = -turn_in;
+    }
+
+#if REMOTE_BACKEND_FLYSKY_IBUS
+    float target_vx = RemoteBackend_ApplyReverseSpeed(forward_in * g_app.speed,
+                                                      forward_in < 0.0f);
+#else
+    float target_vx = forward_in * g_app.speed * reverse_factor;
+#endif
+    float omega_pivot = turn_in_dir * g_app.speed * g_app.turn_speed;
+    float target_omega = omega_pivot;
+
+    float abs_forward = fabsf(forward_in);
+    float abs_turn = fabsf(turn_in_dir);
+    const float BLEND_THRESHOLD = 0.25f;
+    float R = TRACK_WIDTH / 2.0f;
+
+    if ((abs_forward > 0.0001f) && (abs_turn > 0.0001f))
+    {
+        float alpha = (abs_forward < BLEND_THRESHOLD) ? (abs_forward / BLEND_THRESHOLD) : 1.0f;
+        float inner_gain = (g_app.cfg_lawn_protect_en == 1) ?
+            CHASSIS_RC_ARC_INNER_GAIN_LAWN : CHASSIS_RC_ARC_INNER_GAIN;
+        float v_outer = target_vx;
+        float v_inner = target_vx * (1.0f - inner_gain * abs_turn);
+        float vx_arc = 0.5f * (v_outer + v_inner);
+        float sign_omega = (turn_in_dir > 0.0f) ? 1.0f : -1.0f;
+        float omega_arc = sign_omega * (fabsf(target_vx) * inner_gain * abs_turn) / (2.0f * R);
+
+        target_vx = (1.0f - alpha) * target_vx + alpha * vx_arc;
+        target_omega = (1.0f - alpha) * omega_pivot + alpha * omega_arc;
+    }
+
+    g_rc_ramped_vx = chassis_ramp_axis(g_rc_ramped_vx, target_vx,
+                                       CHASSIS_RC_VX_ACCEL_STEP_MPS,
+                                       CHASSIS_RC_VX_DECEL_STEP_MPS);
+    g_rc_ramped_omega = chassis_ramp_axis(g_rc_ramped_omega, target_omega,
+                                          CHASSIS_RC_OMEGA_ACCEL_STEP_RPS,
+                                          CHASSIS_RC_OMEGA_DECEL_STEP_RPS);
+    set_chassis_velocity(EXECUTION_OWNER_MANUAL_REMOTE,
+                         g_rc_ramped_vx, 0.0f, g_rc_ramped_omega);
 }
 
 static void get_rc_control_inputs(uint16_t *throttle, uint16_t *steering)
@@ -698,19 +842,38 @@ void Control_Update(void)
 #if MOWER_CH8_CONTROL_ENABLED
     if (Ctrl_Mode == CONTROL_MODE_REMOTE)
     {
-        get_rc_control_inputs(&mapped_throttle, &mapped_steering);
-        set_chassis_rc_control(mapped_throttle, mapped_steering);
+        if (!SafetyOwnershipGate_IsOwnerPermitted(EXECUTION_OWNER_MANUAL_REMOTE) ||
+            !CheckCommunicationStatus())
+        {
+            chassis_stop();
+        }
+        else
+        {
+            get_rc_control_inputs(&mapped_throttle, &mapped_steering);
+            chassis_apply_rc_control_ramped(mapped_throttle, mapped_steering);
+        }
     }
     else if (Ctrl_Mode == CONTROL_MODE_API_RUN)
+    {
+        g_rc_ramped_vx = 0.0f;
+        g_rc_ramped_omega = 0.0f;
         set_chassis_velocity(EXECUTION_OWNER_API, host_vx, host_vy, -host_omega);
+    }
     else chassis_stop();
 #else
     // --- 状态 0：纯遥控 ---
     if (Ctrl_Mode == 0)
     {
-
-        get_rc_control_inputs(&mapped_throttle, &mapped_steering);
-        set_chassis_rc_control(mapped_throttle, mapped_steering);
+        if (!SafetyOwnershipGate_IsOwnerPermitted(EXECUTION_OWNER_MANUAL_REMOTE) ||
+            !CheckCommunicationStatus())
+        {
+            chassis_stop();
+        }
+        else
+        {
+            get_rc_control_inputs(&mapped_throttle, &mapped_steering);
+            chassis_apply_rc_control_ramped(mapped_throttle, mapped_steering);
+        }
     }
     // --- 状态 1：API 待机 (已挂载但禁止动力) ---
     else if (Ctrl_Mode == 1)

@@ -22,7 +22,7 @@ static inline uint8_t ControlSource_DecodeCh8(uint16_t value)
  * Zero means no event; the publisher skips zero when its sequence wraps. */
 typedef struct {
     uint32_t sequence, received_at_ms;
-    uint32_t standby_sequence, standby_at_ms, halt_sequence, exit_sequence;
+    uint32_t standby_sequence, standby_at_ms, halt_sequence, exit_sequence, timeout_sequence;
     int8_t vx, omega;
     uint8_t mode, blade, height, bag;
     bool valid;
@@ -41,7 +41,7 @@ typedef struct {
     bool frame_seen, valid, takeover, center_tracking, remote_ready, api_ready;
     bool stop, revoke, was_authorized;
     uint32_t last_frame, center_since, barrier_ms, barrier_sequence;
-    uint32_t last_host_sequence, last_halt_sequence, activation_sequence;
+    uint32_t last_host_sequence, last_halt_sequence, last_timeout_sequence, activation_sequence;
     uint32_t invalidation_sequence, last_mode_events;
     HostControlSnapshot_t command;
 } ControlSource_t;

@@ -194,7 +194,7 @@
 
 1. **USART1**：
    - 历史用途：旧 ODrive 本地 ASCII 串口。
-   - 当前用途：专用于 FlySky SERVO i-BUS 航模接收机 DMA 接收。严禁在此端口恢复旧 ODrive 文本指令。
+   - 正式配置的 RX 通过 DMA 接收 FlySky SERVO i-BUS，TX 由 `sens_ibus_usart2.c` 的诊断任务发送现有诊断信息。禁止新增占用或恢复旧 ODrive 文本指令。
 2. **USART2**：
    - 历史用途：调试打印输出 / ODrive。
    - 当前用途：分配给 FlySky SENS 遥测回显总线 (`sens_ibus_usart2.c`)。调试输出严禁随意侵占。

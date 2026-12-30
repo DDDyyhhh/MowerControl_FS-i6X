@@ -8,8 +8,12 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 core = root / 'control_chassis/Core'
 # Without ABOM a bus-off CAN controller stays offline until a power cycle.
+# Without AutoRetransmission a single arbitration loss or bus glitch drops wheel frames.
 assert 'hcan1.Init.AutoBusOff = ENABLE;' in (core / 'Src/can.c').read_text(encoding='utf-8')
-assert 'CAN1.ABOM=ENABLE' in (root / 'control_chassis/concrol.ioc').read_text(encoding='utf-8', errors='replace')
+assert 'hcan1.Init.AutoRetransmission = ENABLE;' in (core / 'Src/can.c').read_text(encoding='utf-8')
+ioc_text = (root / 'control_chassis/concrol.ioc').read_text(encoding='utf-8', errors='replace')
+assert 'CAN1.ABOM=ENABLE' in ioc_text
+assert 'CAN1.NART=DISABLE' in ioc_text
 with tempfile.TemporaryDirectory(prefix='mower-can-tx-') as tmp:
     tmp = Path(tmp)
     (tmp / 'can.h').write_text('#include "stm32f4xx_hal.h"\ntypedef struct {uint32_t ErrorCode;} CAN_HandleTypeDef;\n')
